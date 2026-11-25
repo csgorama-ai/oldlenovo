@@ -43,10 +43,10 @@ Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. 
 - A new run only includes uncovered days in that window (so it may be fewer than 5).
 - Example: if 20–21 were already covered, the next run targets **22–24** only.
 - Always overwrites (even if the window is already covered — then it reuses the last run):
-  - `01_Generate_Search_Date_Range\Open-LinkedIn-Recruitment-Search.ps1`
-  - `01_Generate_Search_Date_Range\Open-LinkedIn-Recruitment-Search.bat`
-  - mirrored copies in the project root
-- Those scripts write `linkedin_recruitment_searches.html` beside them and open it in Edge
+  - `linkedin_recruitment_searches.html` (built in Python)
+  - `Open-LinkedIn-Recruitment-Search.ps1` (opens that HTML in Edge)
+  - `Open-LinkedIn-Recruitment-Search.bat`
+  - written into `01_Generate_Search_Date_Range\` and mirrored to the project root
 
 Useful flags:
 
