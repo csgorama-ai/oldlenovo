@@ -7,6 +7,9 @@ queues any emails found, then sends up to 10 applications.
 
 If this script already completed the Edge scrape for today, a re-run skips Edge and
 only sends more pending emails from today's queue.
+
+After a fresh scrape pass, LinkedIn-Post*.html files in the project root are moved to
+archive/LinkedIn-Post_HTML/.
 """
 
 from __future__ import annotations
@@ -21,7 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from shared.common import (  # noqa: E402
+    ARCHIVE_HTML_DIR,
     MAX_EMAILS_PER_CYCLE,
+    archive_linkedin_post_html_files,
     connect_db,
     daily_scrape_path,
     extract_emails,
@@ -262,6 +267,7 @@ def main() -> int:
         else:
             if args.force_rescrape and scrape_day_completed(conn, cycle_date):
                 print("Force-rescrape requested — running Edge again for today.")
+            html_files_before = list_linkedin_post_html_files(ROOT)
             posts = collect_no_email_posts(conn)
             if args.max_posts and args.max_posts > 0:
                 posts = posts[: args.max_posts]
@@ -287,6 +293,17 @@ def main() -> int:
                     f"Saved scrape to {out_path} (opened={opened}). "
                     f"Newly queued emails={queued}."
                 )
+
+            # After scrape processing, archive the Google HTML result pages.
+            if html_files_before:
+                print(
+                    f"Archiving {len(html_files_before)} LinkedIn-Post HTML file(s) "
+                    f"to {ARCHIVE_HTML_DIR.relative_to(ROOT)} ..."
+                )
+                moved = archive_linkedin_post_html_files(ROOT)
+                print(f"Archived {len(moved)} file(s).")
+            else:
+                print("No LinkedIn-Post HTML files left in the project root to archive.")
 
     print_status(conn, cycle_date)
 

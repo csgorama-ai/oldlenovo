@@ -8,6 +8,7 @@ echo Project: %CD%
 echo Uses Microsoft Edge InPrivate (no LinkedIn login).
 echo If scrape already ran today, Edge is skipped and only pending emails are sent.
 echo Max 10 emails per run. Day scrape file is under data\scraped_posts\
+echo After a fresh scrape, LinkedIn-Post*.html files are moved to archive\LinkedIn-Post_HTML\
 echo.
 python "%~dp0scrape_linkedin_posts_missing_email_then_send.py" %*
 set ERR=%ERRORLEVEL%

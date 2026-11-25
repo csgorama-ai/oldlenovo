@@ -20,6 +20,7 @@ from typing import Iterable, Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 SCRAPED_DIR = DATA_DIR / "scraped_posts"
+ARCHIVE_HTML_DIR = PROJECT_ROOT / "archive" / "LinkedIn-Post_HTML"
 DB_PATH = DATA_DIR / "linkedin_recruitment.db"
 EMAIL_CONFIG_PATH = PROJECT_ROOT / "email_config729.json"
 CV_PATH = PROJECT_ROOT / "Profile Sandeep Dec.docx"
@@ -69,6 +70,7 @@ class SearchResult:
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SCRAPED_DIR.mkdir(parents=True, exist_ok=True)
+    ARCHIVE_HTML_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def now_iso() -> str:
@@ -287,6 +289,34 @@ def list_linkedin_post_html_files(folder: Optional[Path] = None) -> list[Path]:
         if p.is_file() and p.name.startswith("LinkedIn-Post") and p.suffix.lower() == ".html"
     ]
     return sorted(files, key=lambda p: p.stat().st_mtime)
+
+
+def archive_linkedin_post_html_files(
+    folder: Optional[Path] = None,
+    *,
+    archive_dir: Optional[Path] = None,
+) -> list[Path]:
+    """
+    Move LinkedIn-Post*.html from the project root into the archive folder.
+    Returns the list of destination paths. Name collisions get a timestamp suffix.
+    """
+    folder = folder or PROJECT_ROOT
+    archive_dir = archive_dir or ARCHIVE_HTML_DIR
+    ensure_dirs()
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    moved: list[Path] = []
+    for src in list_linkedin_post_html_files(folder):
+        dest = archive_dir / src.name
+        if dest.exists():
+            stem = src.stem
+            suffix = src.suffix
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            dest = archive_dir / f"{stem}__archived_{stamp}{suffix}"
+        src.replace(dest)
+        moved.append(dest)
+        print(f"  Archived: {src.name} -> {dest.relative_to(PROJECT_ROOT)}")
+    return moved
 
 
 def guess_role(title: str, snippet: str) -> str:

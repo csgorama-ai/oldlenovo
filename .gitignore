@@ -18,6 +18,7 @@ __pycache__/
 # Saved Google result pages (large; user-managed)
 LinkedIn-Post*.html
 linkedin_recruitment_searches.html
+archive/
 
 # Editor
 .DS_Store
