@@ -17,7 +17,7 @@ From address: `jainsandeep729@gmail.com`
 
 | Folder | Launcher | What it does |
 | --- | --- | --- |
-| `01_Generate_Search_Date_Range\` | `RUN_01_Generate_LinkedIn_Google_Search_Dashboard_For_Uncovered_Dates.bat` | Builds/updates root `Open-LinkedIn-Recruitment-Search.ps1` + `.bat` for dates not yet in the DB, then opens the dashboard |
+| `01_Generate_Search_Date_Range\` | `RUN_01_Generate_LinkedIn_Google_Search_Dashboard_For_Uncovered_Dates.bat` | Always overwrites `Open-LinkedIn-Recruitment-Search.ps1` + `.bat` (in this folder and project root) for uncovered dates, then opens the Edge dashboard |
 | `02_Send_Emails_From_Google_HTML\` | `RUN_02_Send_Job_Application_Emails_From_LinkedIn_Post_HTML_Files.bat` | Parses new `LinkedIn-Post*.html` files, queues snippet emails, sends **max 10** per cycle |
 | `03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\` | `RUN_03_Open_LinkedIn_Posts_Without_Email_In_Edge_Scrape_Then_Send_Applications.bat` | Edge InPrivate scrape for posts lacking emails → day file → send **max 10** |
 
@@ -42,9 +42,11 @@ Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. 
 - Covered dates are stored in `covered_search_dates`.
 - A new run only includes uncovered days in that window (so it may be fewer than 5).
 - Example: if 20–21 were already covered, the next run targets **22–24** only.
-- Writes root files:
-  - `Open-LinkedIn-Recruitment-Search.ps1`
-  - `Open-LinkedIn-Recruitment-Search.bat`
+- Always overwrites (even if the window is already covered — then it reuses the last run):
+  - `01_Generate_Search_Date_Range\Open-LinkedIn-Recruitment-Search.ps1`
+  - `01_Generate_Search_Date_Range\Open-LinkedIn-Recruitment-Search.bat`
+  - mirrored copies in the project root
+- Those scripts write `linkedin_recruitment_searches.html` beside them and open it in Edge
 
 Useful flags:
 

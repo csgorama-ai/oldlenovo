@@ -47,7 +47,7 @@ WAIT_SECONDS = 2.0
 
 def collect_no_email_posts(conn) -> list[dict]:
     """Posts from processed/unprocessed HTML that have a LinkedIn URL but no snippet email."""
-    files = list_linkedin_post_html_files(ROOT)
+    files = list_linkedin_post_html_files()
     posts: list[dict] = []
     seen_urls: set[str] = set()
 
@@ -267,7 +267,7 @@ def main() -> int:
         else:
             if args.force_rescrape and scrape_day_completed(conn, cycle_date):
                 print("Force-rescrape requested — running Edge again for today.")
-            html_files_before = list_linkedin_post_html_files(ROOT)
+            html_files_before = list_linkedin_post_html_files()
             posts = collect_no_email_posts(conn)
             if args.max_posts and args.max_posts > 0:
                 posts = posts[: args.max_posts]
@@ -300,10 +300,10 @@ def main() -> int:
                     f"Archiving {len(html_files_before)} LinkedIn-Post HTML file(s) "
                     f"to {ARCHIVE_HTML_DIR.relative_to(ROOT)} ..."
                 )
-                moved = archive_linkedin_post_html_files(ROOT)
+                moved = archive_linkedin_post_html_files()
                 print(f"Archived {len(moved)} file(s).")
             else:
-                print("No LinkedIn-Post HTML files left in the project root to archive.")
+                print("No LinkedIn-Post HTML files left to archive.")
 
     print_status(conn, cycle_date)
 

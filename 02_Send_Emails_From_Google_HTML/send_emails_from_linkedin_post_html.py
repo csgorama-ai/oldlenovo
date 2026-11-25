@@ -32,7 +32,7 @@ SOURCE = "html_snippet"
 
 
 def import_new_html(conn) -> dict:
-    files = list_linkedin_post_html_files(ROOT)
+    files = list_linkedin_post_html_files()
     if not files:
         print("No LinkedIn-Post*.html files found in the project folder.")
         return {"files_seen": 0, "files_new": 0, "queued": 0}

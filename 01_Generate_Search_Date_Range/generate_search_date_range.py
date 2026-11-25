@@ -2,7 +2,11 @@
 Script 1 — Generate Open-LinkedIn-Recruitment-Search.ps1 / .bat for uncovered dates.
 
 Looks at the last 5 calendar days excluding today. Dates already stored in the DB
-are skipped so successive runs do not overlap. Marks newly generated dates as covered.
+are skipped for *new* coverage so successive runs do not overlap.
+
+Every run overwrites Open-LinkedIn-Recruitment-Search.ps1 and .bat in this folder
+(and mirrors them to the project root). If the whole window is already covered,
+the files are still rewritten from the last recorded run so you can re-open Edge.
 """
 
 from __future__ import annotations
@@ -11,10 +15,11 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT))
 
 from shared.common import (  # noqa: E402
@@ -27,9 +32,11 @@ from shared.common import (  # noqa: E402
     window_dates,
 )
 
-OUT_PS1 = ROOT / "Open-LinkedIn-Recruitment-Search.ps1"
-OUT_BAT = ROOT / "Open-LinkedIn-Recruitment-Search.bat"
-
+# Canonical outputs live next to this script/launcher; mirrored to project root.
+OUT_NAMES = (
+    "Open-LinkedIn-Recruitment-Search.ps1",
+    "Open-LinkedIn-Recruitment-Search.bat",
+)
 
 ROLES = [
     ("Program Manager", "Hiring announcements requesting CVs or resumes by email."),
@@ -49,7 +56,7 @@ def build_ps1(after: date, before_exclusive: date, display_start: date, display_
     role_lines = []
     for name, desc in ROLES:
         role_lines.append(
-            "    @{ Name = \"%s\"; Description = \"%s\" }" % (name.replace('"', '`"'), desc)
+            '    @{ Name = "%s"; Description = "%s" }' % (name.replace('"', '`"'), desc)
         )
     roles_block = "\n".join(role_lines)
 
@@ -121,7 +128,7 @@ code {{ background:#eef0f4; padding:2px 5px; border-radius:4px; }}
 <p class="sub">Five targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
 <div class="date">Date filter: $displayRange</div>
 </header>
-<p class="hint">Open this dashboard in Microsoft Edge. Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and include an <code>@</code> condition to help surface posts containing email addresses.</p>
+<p class="hint">Open this dashboard in Microsoft Edge. Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and include an <code>@</code> condition to help surface posts containing email addresses. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or this folder).</p>
 <section class="cards">
 $($cards -join "`n")
 </section>
@@ -159,8 +166,54 @@ endlocal
 """
 
 
+def write_outputs(ps1_text: str, bat_text: str) -> list[Path]:
+    """Overwrite PS1/BAT in the script folder and mirror to project root."""
+    written: list[Path] = []
+    for folder in (SCRIPT_DIR, ROOT):
+        ps1_path = folder / OUT_NAMES[0]
+        bat_path = folder / OUT_NAMES[1]
+        ps1_path.write_text(ps1_text, encoding="utf-8")
+        bat_path.write_text(bat_text, encoding="utf-8")
+        written.extend([ps1_path, bat_path])
+        print(f"Wrote {ps1_path}")
+        print(f"Wrote {bat_path}")
+    return written
+
+
+def dates_from_last_run(conn) -> tuple[list[date], date, date] | None:
+    row = conn.execute(
+        """
+        SELECT after_date, before_date, dates_json
+        FROM search_runs
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        date_list = [date.fromisoformat(x) for x in json.loads(row["dates_json"])]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        date_list = []
+    if not date_list:
+        after = date.fromisoformat(row["after_date"])
+        before_exclusive = date.fromisoformat(row["before_date"])
+        # Reconstruct inclusive days between after+1 and before-1
+        cur = after + timedelta(days=1)
+        while cur < before_exclusive:
+            date_list.append(cur)
+            cur += timedelta(days=1)
+    if not date_list:
+        return None
+    after = date.fromisoformat(row["after_date"])
+    before_exclusive = date.fromisoformat(row["before_date"])
+    return date_list, after, before_exclusive
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate LinkedIn Google-search PS1/BAT for uncovered dates.")
+    parser = argparse.ArgumentParser(
+        description="Generate LinkedIn Google-search PS1/BAT (always overwrites)."
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -169,12 +222,12 @@ def main() -> int:
     parser.add_argument(
         "--no-open",
         action="store_true",
-        help="Generate files only; do not launch the generated BAT/PS1.",
+        help="Generate files only; do not launch the generated PS1.",
     )
     parser.add_argument(
         "--force-reset-window",
         action="store_true",
-        help="Forget covered dates that fall inside today's 5-day window (dangerous).",
+        help="Forget covered dates that fall inside today's 5-day window.",
     )
     args = parser.parse_args()
 
@@ -189,7 +242,10 @@ def main() -> int:
     conn = connect_db()
     if args.force_reset_window:
         for d in window:
-            conn.execute("DELETE FROM covered_search_dates WHERE search_date = ?", (d.isoformat(),))
+            conn.execute(
+                "DELETE FROM covered_search_dates WHERE search_date = ?",
+                (d.isoformat(),),
+            )
         conn.commit()
         print("Cleared covered flags for the current window.")
 
@@ -201,33 +257,53 @@ def main() -> int:
             + ", ".join(d.strftime("%d %b %Y") for d in covered_in_window)
         )
 
-    if not uncovered:
-        print("Nothing to do — every day in the 5-day window is already covered.")
-        return 0
-
-    print(
-        "Will generate for: "
-        + ", ".join(d.strftime("%d %b %Y") for d in uncovered)
-        + f" ({len(uncovered)} day(s))"
-    )
-
-    # Google after:/before: — use exclusive-style bounds around the uncovered span.
-    # after = day before first uncovered; before = day after last uncovered.
-    first = uncovered[0]
-    last = uncovered[-1]
-    after = first - timedelta(days=1)
-    before_exclusive = last + timedelta(days=1)
+    mark_new = True
+    if uncovered:
+        dates = uncovered
+        first = dates[0]
+        last = dates[-1]
+        after = first - timedelta(days=1)
+        before_exclusive = last + timedelta(days=1)
+        print(
+            "Will generate for NEW uncovered dates: "
+            + ", ".join(d.strftime("%d %b %Y") for d in dates)
+            + f" ({len(dates)} day(s))"
+        )
+    else:
+        print(
+            "No uncovered dates in the window — still regenerating/overwriting "
+            "Open-LinkedIn-Recruitment-Search.ps1 and .bat from the last run "
+            "(or the full window if no prior run)."
+        )
+        mark_new = False
+        last_run = dates_from_last_run(conn)
+        if last_run:
+            dates, after, before_exclusive = last_run
+            first, last = dates[0], dates[-1]
+            print(
+                "Reusing last run dates: "
+                + ", ".join(d.strftime("%d %b %Y") for d in dates)
+            )
+        else:
+            dates = list(window)
+            first, last = dates[0], dates[-1]
+            after = first - timedelta(days=1)
+            before_exclusive = last + timedelta(days=1)
+            print(
+                "No prior run in DB — using full window: "
+                + ", ".join(d.strftime("%d %b %Y") for d in dates)
+            )
 
     if args.dry_run:
         print(f"DRY RUN after:{after.isoformat()} before:{before_exclusive.isoformat()}")
-        print(f"Would write: {OUT_PS1}")
-        print(f"Would write: {OUT_BAT}")
+        print(f"Would overwrite in: {SCRIPT_DIR}")
+        print(f"Would overwrite in: {ROOT}")
         return 0
 
     run_id = new_run_id()
     ps1 = build_ps1(after, before_exclusive, first, last)
-    OUT_PS1.write_text(ps1, encoding="utf-8")
-    OUT_BAT.write_text(build_bat(), encoding="utf-8")
+    bat = build_bat()
+    write_outputs(ps1, bat)
 
     conn.execute(
         """
@@ -239,18 +315,19 @@ def main() -> int:
             now_iso(),
             after.isoformat(),
             before_exclusive.isoformat(),
-            json.dumps([d.isoformat() for d in uncovered]),
+            json.dumps([d.isoformat() for d in dates]),
         ),
     )
     conn.commit()
-    mark_dates_covered(conn, uncovered, run_id)
+    if mark_new:
+        mark_dates_covered(conn, dates, run_id)
+        print(f"Recorded run {run_id} covering {len(dates)} new date(s).")
+    else:
+        print(f"Recorded rewrite run {run_id} (no new dates marked).")
 
-    print(f"Wrote {OUT_PS1.name}")
-    print(f"Wrote {OUT_BAT.name}")
-    print(f"Recorded run {run_id} covering {len(uncovered)} date(s).")
-
+    primary_ps1 = SCRIPT_DIR / OUT_NAMES[0]
     if not args.no_open:
-        print("Launching generated search dashboard...")
+        print(f"Launching dashboard via {primary_ps1} ...")
         subprocess.run(
             [
                 "powershell.exe",
@@ -259,7 +336,7 @@ def main() -> int:
                 "-ExecutionPolicy",
                 "Bypass",
                 "-File",
-                str(OUT_PS1),
+                str(primary_ps1),
             ],
             check=False,
         )

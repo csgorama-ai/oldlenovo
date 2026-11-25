@@ -282,12 +282,30 @@ def parse_linkedin_post_html(path: Path) -> list[SearchResult]:
 
 
 def list_linkedin_post_html_files(folder: Optional[Path] = None) -> list[Path]:
-    folder = folder or PROJECT_ROOT
-    files = [
-        p
-        for p in folder.iterdir()
-        if p.is_file() and p.name.startswith("LinkedIn-Post") and p.suffix.lower() == ".html"
-    ]
+    """Find LinkedIn-Post*.html in the project root and the Script 1 folder."""
+    if folder is not None:
+        folders = [folder]
+    else:
+        folders = [
+            PROJECT_ROOT,
+            PROJECT_ROOT / "01_Generate_Search_Date_Range",
+        ]
+    files: list[Path] = []
+    seen: set[str] = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for p in folder.iterdir():
+            if not (p.is_file() and p.name.startswith("LinkedIn-Post") and p.suffix.lower() == ".html"):
+                continue
+            key = p.name.lower()
+            if key in seen:
+                continue
+            # Skip tiny/placeholder stubs
+            if p.stat().st_size < 1000:
+                continue
+            seen.add(key)
+            files.append(p)
     return sorted(files, key=lambda p: p.stat().st_mtime)
 
 
@@ -297,10 +315,10 @@ def archive_linkedin_post_html_files(
     archive_dir: Optional[Path] = None,
 ) -> list[Path]:
     """
-    Move LinkedIn-Post*.html from the project root into the archive folder.
-    Returns the list of destination paths. Name collisions get a timestamp suffix.
+    Move LinkedIn-Post*.html into the archive folder.
+    If folder is None, searches the project root and Script 1 folder.
+    Returns destination paths. Name collisions get a timestamp suffix.
     """
-    folder = folder or PROJECT_ROOT
     archive_dir = archive_dir or ARCHIVE_HTML_DIR
     ensure_dirs()
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -315,7 +333,11 @@ def archive_linkedin_post_html_files(
             dest = archive_dir / f"{stem}__archived_{stamp}{suffix}"
         src.replace(dest)
         moved.append(dest)
-        print(f"  Archived: {src.name} -> {dest.relative_to(PROJECT_ROOT)}")
+        try:
+            rel = dest.relative_to(PROJECT_ROOT)
+        except ValueError:
+            rel = dest
+        print(f"  Archived: {src} -> {rel}")
     return moved
 
 
