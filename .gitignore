@@ -8,6 +8,7 @@ Profile Sandeep*.docx
 data/*.db
 data/*.db-*
 data/scraped_posts/
+data/reports/
 *.log
 
 # Local scratch probes

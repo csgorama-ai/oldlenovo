@@ -1,10 +1,11 @@
 # LinkedIn List in Google Search — recruitment tooling
 
-Three separate scripts (each with its own launcher) for:
+Four scripts (each with its own launcher) for:
 
 1. Generating the Google-search dashboard for **uncovered** dates (max 5-day window)
 2. Sending job-application emails from saved **LinkedIn-Post\*.html** pages that already show emails
 3. Opening LinkedIn posts **without** snippet emails in Edge InPrivate, scraping the post text, then sending applications
+4. Generating an **HTML status report** (tables) from the SQLite database
 
 SQLite database: `data/linkedin_recruitment.db`  
 Gmail app-password JSON: `email_config729.json` (copy from `Claudes\EmailJson` if missing; not committed)  
@@ -20,6 +21,7 @@ From address: `jainsandeep729@gmail.com`
 | `01_Generate_Search_Date_Range\` | `RUN_01_Generate_LinkedIn_Google_Search_Dashboard_For_Uncovered_Dates.bat` | Always overwrites `Open-LinkedIn-Recruitment-Search.ps1` + `.bat` (in this folder and project root) for uncovered dates, then opens the Edge dashboard |
 | `02_Send_Emails_From_Google_HTML\` | `RUN_02_Send_Job_Application_Emails_From_LinkedIn_Post_HTML_Files.bat` | Parses new `LinkedIn-Post*.html` files, queues snippet emails, sends **max 10** per cycle |
 | `03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\` | `RUN_03_Open_LinkedIn_Posts_Without_Email_In_Edge_Scrape_Then_Send_Applications.bat` | Edge InPrivate scrape for posts lacking emails → day file → send **max 10** |
+| `04_Generate_Status_Report\` | `RUN_04_Generate_LinkedIn_Recruitment_Status_Report_HTML.bat` | Builds an HTML report with summary cards and tables; opens it in Edge |
 
 Shared code: `shared/common.py`
 
@@ -96,6 +98,20 @@ python 03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\scrape_linkedin_posts_mi
 python 03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\scrape_linkedin_posts_missing_email_then_send.py --force-rescrape
 ```
 
+
+---
+
+## Script 4 — HTML status report
+
+- Launcher: `04_Generate_Status_Report\RUN_04_Generate_LinkedIn_Recruitment_Status_Report_HTML.bat`
+- Writes `data/reports/status_report_YYYY-MM-DD_HH-MM-SS.html`
+- Also updates `data/reports/status_report_latest.html`
+- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, and Script 1 runs
+- Opens the report in Edge unless you pass `--no-open`
+
+```bat
+python 04_Generate_Status_Report\generate_status_report.py --no-open
+```
 
 ---
 
