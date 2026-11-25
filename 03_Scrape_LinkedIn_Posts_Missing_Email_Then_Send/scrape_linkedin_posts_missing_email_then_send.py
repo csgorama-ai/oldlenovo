@@ -1,0 +1,309 @@
+"""
+Script 3 — Open LinkedIn posts that had no email in the Google snippet.
+
+Uses Microsoft Edge InPrivate (no LinkedIn login). Captures post text in ~2 seconds
+before the login wall becomes a problem, appends everything for the day into one file,
+queues any emails found, then sends up to 10 applications.
+
+If this script already completed the Edge scrape for today, a re-run skips Edge and
+only sends more pending emails from today's queue.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from shared.common import (  # noqa: E402
+    MAX_EMAILS_PER_CYCLE,
+    connect_db,
+    daily_scrape_path,
+    extract_emails,
+    list_linkedin_post_html_files,
+    mark_scrape_day,
+    now_iso,
+    parse_linkedin_post_html,
+    pending_count,
+    queue_email,
+    scrape_day_completed,
+    send_pending_cycle,
+    sent_count,
+)
+
+SOURCE = "linkedin_scrape"
+WAIT_SECONDS = 2.0
+
+
+def collect_no_email_posts(conn) -> list[dict]:
+    """Posts from processed/unprocessed HTML that have a LinkedIn URL but no snippet email."""
+    files = list_linkedin_post_html_files(ROOT)
+    posts: list[dict] = []
+    seen_urls: set[str] = set()
+
+    for path in files:
+        for result in parse_linkedin_post_html(path):
+            if not result.url or result.emails:
+                continue
+            if result.url in seen_urls:
+                continue
+            seen_urls.add(result.url)
+            posts.append(
+                {
+                    "url": result.url,
+                    "title": result.title,
+                    "snippet": result.snippet,
+                    "source_file": result.source_file,
+                }
+            )
+    return posts
+
+
+def scrape_posts_to_daily_file(posts: list[dict], out_path: Path) -> tuple[int, list[dict]]:
+    """Open each post in Edge InPrivate; append text; return (opened, extracted rows)."""
+    from selenium import webdriver
+    from selenium.webdriver.edge.options import Options
+
+    options = Options()
+    options.add_argument("--inprivate")
+    options.add_argument("--disable-extensions")
+    options.add_argument("--window-size=1200,900")
+    options.add_experimental_option("excludeSwitches", ["enable-logging"])
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # Fresh file for the day (not cumulative across days)
+    header = (
+        f"# LinkedIn post scrape for {date.today().isoformat()}\n"
+        f"# Started {now_iso()}\n"
+        f"# Posts planned: {len(posts)}\n\n"
+    )
+    out_path.write_text(header, encoding="utf-8")
+
+    extracted: list[dict] = []
+    opened = 0
+
+    print(f"Launching Edge InPrivate for {len(posts)} post(s)...")
+    driver = webdriver.Edge(options=options)
+    try:
+        driver.set_page_load_timeout(10)
+        for i, post in enumerate(posts, start=1):
+            url = post["url"]
+            print(f"  [{i}/{len(posts)}] {url}")
+            body_text = ""
+            try:
+                try:
+                    driver.get(url)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"    navigation warning: {type(exc).__name__}: {exc}")
+                time.sleep(WAIT_SECONDS)
+                body_text = driver.find_element("tag name", "body").text
+                opened += 1
+            except Exception as exc:  # noqa: BLE001
+                body_text = f"[SCRAPE ERROR] {exc}"
+                print(f"    scrape failed: {exc}")
+
+            block = (
+                f"{'=' * 80}\n"
+                f"URL: {url}\n"
+                f"TITLE: {post.get('title') or ''}\n"
+                f"SOURCE_HTML: {post.get('source_file') or ''}\n"
+                f"SCRAPED_AT: {now_iso()}\n"
+                f"{'-' * 80}\n"
+                f"{body_text}\n\n"
+            )
+            with out_path.open("a", encoding="utf-8") as fh:
+                fh.write(block)
+
+            emails = extract_emails(body_text)
+            print(f"    emails found: {emails if emails else '(none)'}")
+            extracted.append(
+                {
+                    "url": url,
+                    "title": post.get("title") or "",
+                    "snippet": (body_text or "")[:500],
+                    "source_file": post.get("source_file") or "",
+                    "emails": emails,
+                    "full_text": body_text,
+                }
+            )
+    finally:
+        driver.quit()
+
+    return opened, extracted
+
+
+def queue_from_extracted(conn, extracted: list[dict], cycle_date: str) -> int:
+    queued = 0
+    for item in extracted:
+        for email in item["emails"]:
+            if queue_email(
+                conn,
+                email=email,
+                source=SOURCE,
+                source_file=item.get("source_file") or "",
+                post_url=item.get("url") or "",
+                title=item.get("title") or "",
+                snippet=item.get("snippet") or "",
+                cycle_date=cycle_date,
+            ):
+                queued += 1
+    return queued
+
+
+def requeue_from_daily_file_if_needed(conn, out_path: Path, cycle_date: str) -> int:
+    """If scrape already done but queue empty of this source pending, re-parse the day file."""
+    if pending_count(conn, SOURCE) > 0:
+        return 0
+    if not out_path.exists():
+        return 0
+
+    text = out_path.read_text(encoding="utf-8", errors="ignore")
+    blocks = text.split("=" * 80)
+    queued = 0
+    for block in blocks:
+        if "URL:" not in block:
+            continue
+        url = ""
+        title = ""
+        source_file = ""
+        lines = block.strip().splitlines()
+        body_start = 0
+        for idx, line in enumerate(lines):
+            if line.startswith("URL:"):
+                url = line[4:].strip()
+            elif line.startswith("TITLE:"):
+                title = line[6:].strip()
+            elif line.startswith("SOURCE_HTML:"):
+                source_file = line[12:].strip()
+            elif line.startswith("-" * 20):
+                body_start = idx + 1
+                break
+        body = "\n".join(lines[body_start:])
+        for email in extract_emails(body):
+            if queue_email(
+                conn,
+                email=email,
+                source=SOURCE,
+                source_file=source_file,
+                post_url=url,
+                title=title,
+                snippet=body[:500],
+                cycle_date=cycle_date,
+            ):
+                queued += 1
+    if queued:
+        print(f"Re-queued {queued} email(s) from existing day file {out_path.name}")
+    return queued
+
+
+def print_status(conn, cycle_date: str) -> None:
+    print(
+        f"Queue status [{SOURCE}] date={cycle_date}: "
+        f"pending={pending_count(conn, SOURCE)} "
+        f"sent_today={sent_count(conn, SOURCE, cycle_date)} "
+        f"sent_total={sent_count(conn, SOURCE)}"
+    )
+    done = scrape_day_completed(conn, cycle_date)
+    print(f"Edge scrape completed for today: {'YES' if done else 'NO'}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Scrape LinkedIn posts missing emails (Edge InPrivate), then send applications."
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Do not send email.")
+    parser.add_argument(
+        "--scrape-only",
+        action="store_true",
+        help="Only scrape/queue; do not send.",
+    )
+    parser.add_argument(
+        "--send-only",
+        action="store_true",
+        help="Skip Edge scrape; only send pending emails.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=MAX_EMAILS_PER_CYCLE,
+        help=f"Max emails this cycle (default/hard cap {MAX_EMAILS_PER_CYCLE}).",
+    )
+    parser.add_argument(
+        "--max-posts",
+        type=int,
+        default=0,
+        help="Optional cap on how many LinkedIn URLs to open (0 = all).",
+    )
+    parser.add_argument(
+        "--force-rescrape",
+        action="store_true",
+        help="Ignore today's completed-scrape flag and run Edge again (overwrites day file).",
+    )
+    args = parser.parse_args()
+
+    conn = connect_db()
+    cycle_date = date.today().isoformat()
+    out_path = daily_scrape_path(cycle_date)
+    print_status(conn, cycle_date)
+
+    if not args.send_only:
+        already = scrape_day_completed(conn, cycle_date) and not args.force_rescrape
+        if already:
+            print(
+                f"Scrape already completed for {cycle_date}. "
+                f"Skipping Edge. Day file: {out_path}"
+            )
+            requeue_from_daily_file_if_needed(conn, out_path, cycle_date)
+        else:
+            if args.force_rescrape and scrape_day_completed(conn, cycle_date):
+                print("Force-rescrape requested — running Edge again for today.")
+            posts = collect_no_email_posts(conn)
+            if args.max_posts and args.max_posts > 0:
+                posts = posts[: args.max_posts]
+            if not posts:
+                print("No no-email LinkedIn posts found in LinkedIn-Post*.html files.")
+                mark_scrape_day(
+                    conn,
+                    scrape_date=cycle_date,
+                    output_file=str(out_path),
+                    posts_opened=0,
+                )
+            else:
+                print(f"Found {len(posts)} post(s) without snippet emails.")
+                opened, extracted = scrape_posts_to_daily_file(posts, out_path)
+                queued = queue_from_extracted(conn, extracted, cycle_date)
+                mark_scrape_day(
+                    conn,
+                    scrape_date=cycle_date,
+                    output_file=str(out_path),
+                    posts_opened=opened,
+                )
+                print(
+                    f"Saved scrape to {out_path} (opened={opened}). "
+                    f"Newly queued emails={queued}."
+                )
+
+    print_status(conn, cycle_date)
+
+    if args.scrape_only:
+        print("Scrape-only mode — not sending.")
+        return 0
+
+    limit = max(1, min(int(args.limit), MAX_EMAILS_PER_CYCLE))
+    send_pending_cycle(
+        conn,
+        source=SOURCE,
+        limit=limit,
+        dry_run=args.dry_run,
+    )
+    print_status(conn, cycle_date)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

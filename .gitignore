@@ -1,0 +1,24 @@
+# Secrets / personal
+email_config729.json
+Profile Sandeep*.docx
+*.env
+.env*
+
+# Runtime / local data
+data/*.db
+data/*.db-*
+data/scraped_posts/
+*.log
+
+# Local scratch probes
+_probe_*.py
+__pycache__/
+*.pyc
+
+# Saved Google result pages (large; user-managed)
+LinkedIn-Post*.html
+linkedin_recruitment_searches.html
+
+# Editor
+.DS_Store
+Thumbs.db
