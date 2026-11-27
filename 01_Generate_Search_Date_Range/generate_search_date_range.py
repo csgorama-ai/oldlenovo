@@ -50,34 +50,9 @@ ROLES = [
     ("Delivery Manager", "Hiring announcements requesting CVs or resumes by email."),
 ]
 
-# Require at least one IT/tech signal so generic Director/PM/COO hospitality posts drop out.
-# Bare "Delivery" is included per request (pairs with Delivery Manager); AI filter still runs at send.
-TECH_TERMS = (
-    "software",
-    "IT",
-    "SaaS",
-    '"tech"',
-    "cloud",
-    "AI",
-    "GenAI",
-    "Delivery",
-    '"IT delivery"',
-    "devops",
-    "digital",
-    '"information technology"',
-    '"digital transformation"',
-    "EdTech",
-)
-
-
-def tech_clause() -> str:
-    return "(" + " OR ".join(TECH_TERMS) + ")"
-
-
 def build_search_url(role_name: str, after: str, before: str) -> str:
     query = (
         f'site:linkedin.com/posts/ "{role_name}" '
-        f'{tech_clause()} '
         f'("hiring" OR "we are hiring" OR "urgent hiring") '
         f'("send CV" OR "send your CV" OR "email your CV" OR "share your resume" OR "send resume") '
         f'"@" after:{after} before:{before}'
@@ -133,10 +108,10 @@ code {{ background:#eef0f4; padding:2px 5px; border-radius:4px; }}
 <main>
 <header>
 <h1>LinkedIn Recruitment Search</h1>
-<p class="sub">Five targeted Google searches for LinkedIn IT/tech hiring posts asking candidates to email a CV or resume.</p>
+<p class="sub">Five targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
 <div class="date">Date filter: {escape(display)}</div>
 </header>
-<p class="hint">Each card opens Google search results in a new Edge tab. Searches require LinkedIn post URLs, an IT/tech keyword (software, AI, cloud, Delivery, etc.), hiring language, CV/resume email wording, and <code>@</code>. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).</p>
+<p class="hint">Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and include an <code>@</code> condition to help surface posts containing email addresses. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).</p>
 <section class="cards">
 {cards_html}
 </section>
