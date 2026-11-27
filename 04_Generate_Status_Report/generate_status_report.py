@@ -88,6 +88,7 @@ def build_report(conn) -> str:
                    SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
                    SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent,
                    SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped,
                    COUNT(*) AS total
             FROM email_queue
             GROUP BY source
@@ -158,6 +159,7 @@ def build_report(conn) -> str:
                 esc(r["pending"]),
                 esc(r["sent"]),
                 esc(r["failed"]),
+                esc(r["skipped"]),
                 esc(r["total"]),
             ]
         )
@@ -170,7 +172,12 @@ def build_report(conn) -> str:
                cycle_date, created_at, sent_at, error
         FROM email_queue
         ORDER BY
-          CASE status WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,
+          CASE status
+            WHEN 'pending' THEN 0
+            WHEN 'failed' THEN 1
+            WHEN 'skipped' THEN 2
+            ELSE 3
+          END,
           id DESC
         LIMIT 200
         """
@@ -235,6 +242,7 @@ def build_report(conn) -> str:
     pending_html = email_by_status.get("pending", 0)
     sent_html = email_by_status.get("sent", 0)
     failed_html = email_by_status.get("failed", 0)
+    skipped_html = email_by_status.get("skipped", 0)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -279,6 +287,7 @@ tr:last-child td {{ border-bottom:none; }}
 .badge-pending {{ background:#fff7ed; color:var(--amber); }}
 .badge-sent {{ background:#ecfdf3; color:var(--green); }}
 .badge-failed {{ background:#fef2f2; color:var(--red); }}
+.badge-skipped {{ background:#eef2ff; color:#3730a3; }}
 .badge-covered {{ background:#ecfdf3; color:var(--green); }}
 .badge-uncovered {{ background:#fff7ed; color:var(--amber); }}
 .empty {{ color:var(--muted); font-style:italic; }}
@@ -299,6 +308,7 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
   <div class="card"><div class="n">{esc(sent_today)}</div><div class="l">Sent today</div></div>
   <div class="card"><div class="n">{esc(sent_total)}</div><div class="l">Sent total</div></div>
   <div class="card"><div class="n">{esc(failed_html)}</div><div class="l">Failed</div></div>
+  <div class="card"><div class="n">{esc(skipped_html)}</div><div class="l">Skipped (non-IT)</div></div>
   <div class="card"><div class="n">{esc(len(covered))}/{esc(len(window))}</div><div class="l">Dates covered (window)</div></div>
   <div class="card"><div class="n">{esc(html_files)}</div><div class="l">HTML files processed</div></div>
   <div class="card"><div class="n">{esc(scrape_days)}</div><div class="l">Scrape days</div></div>
@@ -310,8 +320,8 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
 {rows_to_table(["Date", "Status", "Covered at", "Run ID"], window_rows)}
 
 <h2>2. Email queue by source</h2>
-{rows_to_table(["Source", "Pending", "Sent", "Failed", "Total"], source_rows, "No emails in queue yet.")}
-<p class="sub">Status totals — pending: {esc(pending_html)}, sent: {esc(sent_html)}, failed: {esc(failed_html)}</p>
+{rows_to_table(["Source", "Pending", "Sent", "Failed", "Skipped", "Total"], source_rows, "No emails in queue yet.")}
+<p class="sub">Status totals — pending: {esc(pending_html)}, sent: {esc(sent_html)}, failed: {esc(failed_html)}, skipped: {esc(skipped_html)}</p>
 
 <h2>3. Email queue detail</h2>
 <p class="sub">Up to 200 rows; pending and failed listed first.</p>

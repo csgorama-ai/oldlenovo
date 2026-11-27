@@ -535,29 +535,66 @@ def send_pending_cycle(
     limit: int = MAX_EMAILS_PER_CYCLE,
     cooldown_seconds: int = EMAIL_COOLDOWN_SECONDS,
     dry_run: bool = False,
+    relevance_filter: bool = True,
 ) -> dict:
-    pending = fetch_pending(conn, source=source, limit=limit)
+    # Pull a wider pending pool so non-IT skips can be replaced within the same cycle.
+    pool_limit = max(limit * 10, 50) if relevance_filter else limit
+    pending = fetch_pending(conn, source=source, limit=pool_limit)
     if not pending:
         print("No pending emails to send.")
-        return {"attempted": 0, "sent": 0, "failed": 0}
+        return {"attempted": 0, "sent": 0, "failed": 0, "skipped": 0}
 
     app_password = None if dry_run else load_gmail_app_password()
     sent = 0
     failed = 0
+    skipped = 0
+    reviewed = 0
+
+    from .ai_relevance import classify_it_relevance
 
     print(
-        f"Sending up to {len(pending)} email(s)"
+        f"Sending up to {limit} email(s)"
         + (f" from source={source}" if source else "")
-        + (f" with {cooldown_seconds}s cooldown" if len(pending) > 1 else "")
+        + (f" (scanning {len(pending)} pending)" if relevance_filter else "")
+        + (f" with {cooldown_seconds}s cooldown" if limit > 1 else "")
         + (" [DRY RUN]" if dry_run else "")
+        + (" [AI IT filter: NVIDIA→DeepSeek]" if relevance_filter else "")
         + "..."
     )
 
-    for i, row in enumerate(pending):
-        print(f"  [{i + 1}/{len(pending)}] {row['email']} <- {row['title'][:60]}")
+    for row in pending:
+        if sent >= limit:
+            break
+        reviewed += 1
+        title_preview = (row["title"] or "")[:60]
+        print(f"  [{reviewed}] {row['email']} <- {title_preview}")
+
+        if relevance_filter:
+            is_relevant, reason = classify_it_relevance(
+                row["title"] or "",
+                row["snippet"] or "",
+            )
+            if not is_relevant:
+                skipped += 1
+                # Leave as pending if the model itself failed (retry next cycle).
+                if reason.lower().startswith("ai check failed"):
+                    print(f"    left pending (AI unavailable): {reason[:160]}")
+                    continue
+                if dry_run:
+                    print(f"    dry-run: would skip (non-IT): {reason[:160]}")
+                else:
+                    conn.execute(
+                        "UPDATE email_queue SET status = 'skipped', error = ? WHERE id = ?",
+                        (f"non-IT: {reason}"[:500], row["id"]),
+                    )
+                    conn.commit()
+                    print(f"    skipped (non-IT): {reason[:160]}")
+                continue
+
         try:
             if dry_run:
-                print("    dry-run: not sent")
+                print("    dry-run: would send (IT-relevant)")
+                sent += 1
             else:
                 send_application_email(row, app_password)  # type: ignore[arg-type]
                 conn.execute(
@@ -576,13 +613,22 @@ def send_pending_cycle(
             conn.commit()
             print(f"    FAILED: {exc}")
 
-        if i < len(pending) - 1 and not dry_run:
+        if sent < limit and not dry_run:
             print(f"    cooling down {cooldown_seconds}s...")
             time.sleep(cooldown_seconds)
 
     remaining = pending_count(conn, source=source)
-    print(f"Cycle done. sent={sent} failed={failed} remaining_pending={remaining}")
-    return {"attempted": len(pending), "sent": sent, "failed": failed, "remaining": remaining}
+    print(
+        f"Cycle done. sent={sent} skipped={skipped} failed={failed} "
+        f"remaining_pending={remaining}"
+    )
+    return {
+        "attempted": reviewed,
+        "sent": sent,
+        "failed": failed,
+        "skipped": skipped,
+        "remaining": remaining,
+    }
 
 
 def scrape_day_completed(conn: sqlite3.Connection, scrape_date: Optional[str] = None) -> bool:
