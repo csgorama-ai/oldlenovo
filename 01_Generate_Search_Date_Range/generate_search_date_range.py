@@ -62,8 +62,6 @@ TECH_TERMS = (
     "AI",
     '"artificial intelligence"',
     "GenAI",
-    '"machine learning"',
-    "ML",
     "Delivery",
     '"software delivery"',
     '"IT delivery"',
