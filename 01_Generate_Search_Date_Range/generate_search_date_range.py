@@ -65,10 +65,8 @@ TECH_TERMS = (
     "devops",
     "digital",
     '"information technology"',
-    '"tech lead"',
     '"digital transformation"',
     "EdTech",
-    "HealthTech",
 )
 
 
