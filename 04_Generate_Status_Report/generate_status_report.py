@@ -1,8 +1,9 @@
 """
 Script 4 — Generate an HTML status report from the recruitment SQLite database.
 
-Covers search-date coverage, email queue (pending/sent/failed), processed HTML
-files, and LinkedIn scrape days. Opens the report in Microsoft Edge by default.
+Focused on today's activity and still-open work (pending emails, current search
+window). Historical cumulative queues are left in older report files / the DB.
+Opens the report in Microsoft Edge by default.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from shared.common import (  # noqa: E402
     find_edge_path,
     now_iso,
     pending_count,
-    sent_count,
     uncovered_dates,
     window_dates,
 )
@@ -67,47 +67,156 @@ def status_badge(status: str) -> str:
     return f'<span class="badge badge-{esc(s)}">{esc(status)}</span>'
 
 
+def _count_sent_today(conn, today_iso: str) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM email_queue
+        WHERE status = 'sent' AND substr(COALESCE(sent_at, ''), 1, 10) = ?
+        """,
+        (today_iso,),
+    ).fetchone()
+    return int(row["c"])
+
+
+def _count_status_today(conn, status: str, today_iso: str) -> int:
+    """Count skipped/failed whose cycle or last update falls on today."""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM email_queue
+        WHERE status = ?
+          AND (
+            cycle_date = ?
+            OR substr(COALESCE(sent_at, created_at), 1, 10) = ?
+          )
+        """,
+        (status, today_iso, today_iso),
+    ).fetchone()
+    return int(row["c"])
+
+
+def _email_detail_rows(conn, where_sql: str, params: tuple) -> list[list]:
+    rows: list[list] = []
+    for r in conn.execute(
+        f"""
+        SELECT id, status, source, email, title, post_url,
+               cycle_date, created_at, sent_at, error
+        FROM email_queue
+        WHERE {where_sql}
+        ORDER BY
+          CASE status
+            WHEN 'pending' THEN 0
+            WHEN 'failed' THEN 1
+            WHEN 'skipped' THEN 2
+            ELSE 3
+          END,
+          id DESC
+        LIMIT 100
+        """,
+        params,
+    ):
+        link = ""
+        if r["post_url"]:
+            link = (
+                f'<a href="{esc(r["post_url"])}" target="_blank" rel="noopener">post</a>'
+            )
+        rows.append(
+            [
+                esc(r["id"]),
+                status_badge(r["status"]),
+                esc(r["source"]),
+                esc(r["email"]),
+                esc(trunc(r["title"], 60)),
+                link,
+                esc(r["cycle_date"]),
+                esc(r["created_at"]),
+                esc(r["sent_at"] or ""),
+                esc(trunc(r["error"], 60)),
+            ]
+        )
+    return rows
+
+
 def build_report(conn) -> str:
     today = date.today()
+    today_iso = today.isoformat()
     generated = now_iso()
     window = window_dates(today)
     uncovered = uncovered_dates(conn, today)
     covered = [d for d in window if d not in uncovered]
 
-    # --- Summary counts ---
-    email_by_status = {
-        r["status"]: r["c"]
-        for r in conn.execute(
-            "SELECT status, COUNT(*) AS c FROM email_queue GROUP BY status"
-        )
-    }
-    email_by_source = list(
+    pending_total = pending_count(conn)
+    sent_today = _count_sent_today(conn, today_iso)
+    skipped_today = _count_status_today(conn, "skipped", today_iso)
+    failed_today = _count_status_today(conn, "failed", today_iso)
+
+    # Today's activity by source (not lifetime totals)
+    today_by_source = list(
         conn.execute(
             """
             SELECT source,
-                   SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
-                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent,
-                   SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
-                   SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped,
-                   COUNT(*) AS total
+                   SUM(CASE WHEN status='pending'
+                            AND cycle_date = ? THEN 1 ELSE 0 END) AS pending_today,
+                   SUM(CASE WHEN status='sent'
+                            AND substr(COALESCE(sent_at, ''), 1, 10) = ?
+                            THEN 1 ELSE 0 END) AS sent_today,
+                   SUM(CASE WHEN status='failed'
+                            AND (cycle_date = ?
+                                 OR substr(COALESCE(sent_at, created_at), 1, 10) = ?)
+                            THEN 1 ELSE 0 END) AS failed_today,
+                   SUM(CASE WHEN status='skipped'
+                            AND (cycle_date = ?
+                                 OR substr(COALESCE(sent_at, created_at), 1, 10) = ?)
+                            THEN 1 ELSE 0 END) AS skipped_today
             FROM email_queue
             GROUP BY source
+            HAVING pending_today + sent_today + failed_today + skipped_today > 0
             ORDER BY source
-            """
+            """,
+            (today_iso, today_iso, today_iso, today_iso, today_iso, today_iso),
         )
     )
-    pending_total = pending_count(conn)
-    sent_today = sent_count(conn, cycle_date=today.isoformat())
-    sent_total = sent_count(conn)
-    html_files = conn.execute(
-        "SELECT COUNT(*) AS c FROM processed_html_files"
-    ).fetchone()["c"]
-    scrape_days = conn.execute(
-        "SELECT COUNT(*) AS c FROM linkedin_scrape_days"
-    ).fetchone()["c"]
-    search_runs_n = conn.execute("SELECT COUNT(*) AS c FROM search_runs").fetchone()["c"]
+    source_rows = [
+        [
+            esc(r["source"]),
+            esc(r["pending_today"]),
+            esc(r["sent_today"]),
+            esc(r["failed_today"]),
+            esc(r["skipped_today"]),
+        ]
+        for r in today_by_source
+    ]
 
-    # --- Window coverage table ---
+    # Today's still-open pending only (older pending stay in prior reports / DB)
+    older_pending = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM email_queue
+            WHERE status = 'pending' AND cycle_date != ?
+            """,
+            (today_iso,),
+        ).fetchone()["c"]
+    )
+    pending_rows = _email_detail_rows(
+        conn,
+        "status = 'pending' AND cycle_date = ?",
+        (today_iso,),
+    )
+
+    # Today's non-pending transactions only (by send/update day)
+    today_tx_rows = _email_detail_rows(
+        conn,
+        """
+        status != 'pending'
+        AND (
+          (status = 'sent' AND substr(COALESCE(sent_at, ''), 1, 10) = ?)
+          OR (status IN ('failed', 'skipped')
+              AND (cycle_date = ?
+                   OR substr(COALESCE(sent_at, created_at), 1, 10) = ?))
+        )
+        """,
+        (today_iso, today_iso, today_iso),
+    )
+
     covered_set = {d.isoformat() for d in covered}
     window_rows = []
     for d in window:
@@ -135,10 +244,34 @@ def build_report(conn) -> str:
                 ]
             )
 
-    # --- Search runs ---
+    # Today's scrape only
+    scrape_rows = []
+    for r in conn.execute(
+        """
+        SELECT scrape_date, completed_at, posts_opened, output_file
+        FROM linkedin_scrape_days
+        WHERE scrape_date = ?
+        """,
+        (today_iso,),
+    ):
+        scrape_rows.append(
+            [
+                esc(r["scrape_date"]),
+                esc(r["completed_at"]),
+                esc(r["posts_opened"]),
+                esc(trunc(r["output_file"], 80)),
+            ]
+        )
+
+    # Latest Script 1 run only
     run_rows = []
     for r in conn.execute(
-        "SELECT run_id, created_at, after_date, before_date, dates_json FROM search_runs ORDER BY created_at DESC LIMIT 20"
+        """
+        SELECT run_id, created_at, after_date, before_date, dates_json
+        FROM search_runs
+        ORDER BY created_at DESC
+        LIMIT 1
+        """
     ):
         run_rows.append(
             [
@@ -150,106 +283,12 @@ def build_report(conn) -> str:
             ]
         )
 
-    # --- Email by source ---
-    source_rows = []
-    for r in email_by_source:
-        source_rows.append(
-            [
-                esc(r["source"]),
-                esc(r["pending"]),
-                esc(r["sent"]),
-                esc(r["failed"]),
-                esc(r["skipped"]),
-                esc(r["total"]),
-            ]
-        )
-
-    # --- Email queue detail ---
-    email_rows = []
-    for r in conn.execute(
-        """
-        SELECT id, status, source, email, title, source_file, post_url,
-               cycle_date, created_at, sent_at, error
-        FROM email_queue
-        ORDER BY
-          CASE status
-            WHEN 'pending' THEN 0
-            WHEN 'failed' THEN 1
-            WHEN 'skipped' THEN 2
-            ELSE 3
-          END,
-          id DESC
-        LIMIT 200
-        """
-    ):
-        title = esc(trunc(r["title"], 60))
-        link = ""
-        if r["post_url"]:
-            link = f'<a href="{esc(r["post_url"])}" target="_blank" rel="noopener">post</a>'
-        email_rows.append(
-            [
-                esc(r["id"]),
-                status_badge(r["status"]),
-                esc(r["source"]),
-                esc(r["email"]),
-                title,
-                esc(trunc(r["source_file"], 40)),
-                link,
-                esc(r["cycle_date"]),
-                esc(r["created_at"]),
-                esc(r["sent_at"] or ""),
-                esc(trunc(r["error"], 60)),
-            ]
-        )
-
-    # --- Processed HTML ---
-    html_rows = []
-    for r in conn.execute(
-        """
-        SELECT filename, processed_at, posts_found, emails_found, no_email_found
-        FROM processed_html_files
-        ORDER BY processed_at DESC
-        """
-    ):
-        html_rows.append(
-            [
-                esc(trunc(r["filename"], 70)),
-                esc(r["processed_at"]),
-                esc(r["posts_found"]),
-                esc(r["emails_found"]),
-                esc(r["no_email_found"]),
-            ]
-        )
-
-    # --- Scrape days ---
-    scrape_rows = []
-    for r in conn.execute(
-        """
-        SELECT scrape_date, completed_at, posts_opened, output_file
-        FROM linkedin_scrape_days
-        ORDER BY scrape_date DESC
-        """
-    ):
-        scrape_rows.append(
-            [
-                esc(r["scrape_date"]),
-                esc(r["completed_at"]),
-                esc(r["posts_opened"]),
-                esc(trunc(r["output_file"], 80)),
-            ]
-        )
-
-    pending_html = email_by_status.get("pending", 0)
-    sent_html = email_by_status.get("sent", 0)
-    failed_html = email_by_status.get("failed", 0)
-    skipped_html = email_by_status.get("skipped", 0)
-
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LinkedIn Recruitment Status Report — {esc(today.isoformat())}</title>
+<title>LinkedIn Recruitment Status Report — {esc(today_iso)}</title>
 <style>
 :root {{
   --ink:#152033; --muted:#667085; --line:#e5e7eb; --bg:#f4f6fa; --card:#fff;
@@ -300,52 +339,54 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
 <main>
 <header>
   <h1>LinkedIn Recruitment Status Report</h1>
-  <p class="sub">Generated {esc(generated)} &middot; Today {esc(today.strftime("%d %b %Y"))}</p>
+  <p class="sub">Generated {esc(generated)} &middot; Today {esc(today.strftime("%d %b %Y"))} &middot; Today-focused (older reports keep history)</p>
 </header>
 
 <section class="cards">
-  <div class="card"><div class="n">{esc(pending_total)}</div><div class="l">Pending emails</div></div>
+  <div class="card"><div class="n">{esc(pending_total)}</div><div class="l">Pending (open)</div></div>
   <div class="card"><div class="n">{esc(sent_today)}</div><div class="l">Sent today</div></div>
-  <div class="card"><div class="n">{esc(sent_total)}</div><div class="l">Sent total</div></div>
-  <div class="card"><div class="n">{esc(failed_html)}</div><div class="l">Failed</div></div>
-  <div class="card"><div class="n">{esc(skipped_html)}</div><div class="l">Skipped (non-IT)</div></div>
+  <div class="card"><div class="n">{esc(skipped_today)}</div><div class="l">Skipped today</div></div>
+  <div class="card"><div class="n">{esc(failed_today)}</div><div class="l">Failed today</div></div>
   <div class="card"><div class="n">{esc(len(covered))}/{esc(len(window))}</div><div class="l">Dates covered (window)</div></div>
-  <div class="card"><div class="n">{esc(html_files)}</div><div class="l">HTML files processed</div></div>
-  <div class="card"><div class="n">{esc(scrape_days)}</div><div class="l">Scrape days</div></div>
-  <div class="card"><div class="n">{esc(search_runs_n)}</div><div class="l">Search runs</div></div>
 </section>
 
 <h2>1. Current 5-day search window</h2>
 <p class="sub">Exclusive of today. Uncovered days will be picked up by Script 1.</p>
 {rows_to_table(["Date", "Status", "Covered at", "Run ID"], window_rows)}
 
-<h2>2. Email queue by source</h2>
-{rows_to_table(["Source", "Pending", "Sent", "Failed", "Skipped", "Total"], source_rows, "No emails in queue yet.")}
-<p class="sub">Status totals — pending: {esc(pending_html)}, sent: {esc(sent_html)}, failed: {esc(failed_html)}, skipped: {esc(skipped_html)}</p>
-
-<h2>3. Email queue detail</h2>
-<p class="sub">Up to 200 rows; pending and failed listed first.</p>
+<h2>2. Today's email activity by source</h2>
+<p class="sub">Counts for {esc(today_iso)} only — not lifetime totals.</p>
 {rows_to_table(
-    ["ID", "Status", "Source", "Email", "Title", "Source file", "Link", "Cycle date", "Created", "Sent", "Error"],
-    email_rows,
-    "No email queue rows.",
+    ["Source", "Pending today", "Sent today", "Failed today", "Skipped today"],
+    source_rows,
+    "No email activity for today yet.",
 )}
 
-<h2>4. Processed LinkedIn-Post HTML files</h2>
+<h2>3. Today's pending emails</h2>
+<p class="sub">Queued on {esc(today_iso)} and still pending. Cap 100.
+{" Older pending still open: " + esc(older_pending) + " (see earlier reports)." if older_pending else ""}</p>
 {rows_to_table(
-    ["Filename", "Processed at", "Posts", "Emails in snippets", "No-email posts"],
-    html_rows,
-    "No HTML files processed yet.",
+    ["ID", "Status", "Source", "Email", "Title", "Link", "Cycle date", "Created", "Sent", "Error"],
+    pending_rows,
+    "No pending emails for today.",
 )}
 
-<h2>5. LinkedIn scrape days (Script 3)</h2>
+<h2>4. Today's email transactions</h2>
+<p class="sub">Sent / failed / skipped on {esc(today_iso)} only. Cap 100. Open older reports for prior days.</p>
+{rows_to_table(
+    ["ID", "Status", "Source", "Email", "Title", "Link", "Cycle date", "Created", "Sent", "Error"],
+    today_tx_rows,
+    "No sent/failed/skipped transactions for today yet.",
+)}
+
+<h2>5. Today's LinkedIn scrape (Script 3)</h2>
 {rows_to_table(
     ["Scrape date", "Completed at", "Posts opened", "Output file"],
     scrape_rows,
-    "No scrape days recorded yet.",
+    "No scrape recorded for today.",
 )}
 
-<h2>6. Recent Script 1 search runs</h2>
+<h2>6. Latest Script 1 search run</h2>
 {rows_to_table(
     ["Created", "Run ID", "After", "Before", "Dates JSON"],
     run_rows,
@@ -354,7 +395,7 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
 
 <footer>
   Database: <code>data/linkedin_recruitment.db</code> &middot;
-  Report folder: <code>data/reports/</code>
+  Report folder: <code>data/reports/</code> (timestamped files keep older snapshots)
 </footer>
 </main>
 </body>
