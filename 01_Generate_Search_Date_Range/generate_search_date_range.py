@@ -167,11 +167,12 @@ def build_html(after: date, before_exclusive: date, display_start: date, display
     display = f"{display_start.strftime('%d %b %Y')} - {display_end.strftime('%d %b %Y')}"
 
     cards = []
-    for name, desc in ROLES:
+    for index, (name, desc) in enumerate(ROLES, start=1):
         url = build_search_url(name, after_s, before_s)
+        label = f"{index}. {name}"
         cards.append(
             f"""    <a class="card" href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">
-      <div class="role">{escape(name)}</div>
+      <div class="role">{escape(label)}</div>
       <div class="desc">{escape(desc)}</div>
       <span class="open">Search Google &#8599;</span>
     </a>"""
