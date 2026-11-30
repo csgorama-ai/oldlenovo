@@ -29,11 +29,11 @@ Shared code: `shared/common.py`
 
 ## Typical daily workflow
 
-1. Run **Script 1** launcher → dashboard opens in Edge → open the five Google cards → save result pages as `LinkedIn-Post (....).html` into this project folder.
+1. Run **Script 1** launcher → dashboard opens in Edge → open the Google role cards → save result pages as `LinkedIn-Post (....).html` into this project folder.
 2. Run **Script 2** launcher → sends applications for snippets that already contain `@email` addresses (up to 10).
-3. Run **Script 3** launcher → for snippets without emails, opens each LinkedIn post briefly in Edge InPrivate, appends text to `data/scraped_posts/linkedin_posts_YYYY-MM-DD.txt`, then sends up to 10. After that scrape pass, `LinkedIn-Post*.html` files are moved to `archive/LinkedIn-Post_HTML/`.
+3. Run **Script 3** launcher → for snippets without emails, opens each LinkedIn post briefly in Edge InPrivate, appends text to `data/scraped_posts/linkedin_posts_YYYY-MM-DD.txt`, then sends up to 10. After Script 3 finishes its HTML work, processed `LinkedIn-Post*.html` files are moved to `archive/LinkedIn-Post_HTML/` (including same-day re-runs).
 
-Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. HTML / LinkedIn scraping will not be repeated for already-handled files / today’s scrape.
+Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. Already-imported HTML is not re-parsed. Edge re-opens only posts that are still missing from today’s scrape file (or with `--force-rescrape`).
 
 ---
 
@@ -84,8 +84,8 @@ python 02_Send_Emails_From_Google_HTML\send_emails_from_linkedin_post_html.py --
 - Verified workable: post body (including emails) is usually readable before the login wall matters.
 - All posts for a calendar day go into **one** file:  
   `data/scraped_posts/linkedin_posts_YYYY-MM-DD.txt` (not cumulative across days).
-- Marks the day in `linkedin_scrape_days`. Re-running the same day **skips Edge** and only sends more pending mail.
-- After a fresh scrape pass (not `--send-only`, not a same-day skip), moves all root `LinkedIn-Post*.html` files into `archive/LinkedIn-Post_HTML/`.
+- Marks the day in `linkedin_scrape_days`. Re-running the same day still Edge-opens any **new** no-email posts from remaining HTML; otherwise only sends more pending mail.
+- After Script 3’s HTML work (not `--send-only`), moves **processed** root `LinkedIn-Post*.html` files into `archive/LinkedIn-Post_HTML/`.
 - Same 10/cycle + 60s cooldown rules as Script 2.
 
 Useful flags:

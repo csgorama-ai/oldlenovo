@@ -42,21 +42,122 @@ OUT_PS1 = "Open-LinkedIn-Recruitment-Search.ps1"
 OUT_BAT = "Open-LinkedIn-Recruitment-Search.bat"
 OUT_HTML = "linkedin_recruitment_searches.html"
 
+# Shared hiring + CV/contact clauses from LinkedIn_Recruitment_Search_Queries.docx
+_HIRING = (
+    "(hiring OR \"we are hiring\" OR \"we're hiring\" OR \"urgent hiring\" OR "
+    '"immediate hiring" OR "actively hiring" OR "now hiring" OR "looking for" OR '
+    '"seeking candidates" OR recruitment OR recruiting OR vacancy OR vacancies OR '
+    'opening OR openings OR "job opportunity" OR "join our team" OR '
+    '"immediate requirement" OR "urgent requirement" OR "walk-in interview" OR '
+    '"talent acquisition")'
+)
+_CV = (
+    '("send CV" OR "send your CV" OR "share your CV" OR "email your CV" OR '
+    '"forward your CV" OR "drop your CV" OR "send resume" OR "send your resume" OR '
+    '"share your resume" OR "email your resume" OR "forward your resume" OR '
+    '"drop your resume" OR "mail your CV" OR "mail your resume" OR "DM your CV" OR '
+    '"DM me" OR "share your profile" OR "send your profile" OR '
+    '"interested candidates" OR "apply here" OR "reach out to me" OR "email me")'
+)
+
 ROLES = [
-    ("Program Manager", "Hiring announcements requesting CVs or resumes by email."),
-    ("Project Manager", "Hiring announcements requesting CVs or resumes by email."),
-    ("COO", "Chief Operating Officer recruitment posts with email instructions."),
-    ("Director", "Director-level hiring posts requesting applications by email."),
-    ("Delivery Manager", "Hiring announcements requesting CVs or resumes by email."),
+    ("Program Director / Program Manager", "Program leadership hiring posts asking for CV/resume or apply."),
+    ("Project Director / Project Manager", "Project leadership hiring posts requesting CVs or resumes."),
+    ("Delivery Director / Delivery Manager", "Delivery leadership hiring posts requesting CVs or resumes."),
+    ("CTO / Technology Director", "CTO, CIO and technology director hiring posts."),
+    ("Engineering Director / VP Engineering", "Engineering leadership hiring posts requesting applications."),
+    ("Product Director / Product Management", "Product leadership and senior PM hiring posts."),
+    ("Digital Transformation Director", "Digital / IT transformation leadership hiring posts."),
+    ("COO / Business Operations Director", "COO and operations director hiring posts."),
+    ("PMO Director / Portfolio Management", "PMO and portfolio leadership hiring posts."),
+    ("SaaS Director / SaaS Operations", "SaaS director and operations hiring posts."),
+    ("Strategy & Transformation Director", "Strategy and transformation leadership hiring posts."),
 ]
 
+# Role-specific title groups + shared hiring/CV clauses (dates appended by build_search_url).
+# No @ filter — Google handles punctuation inconsistently and can hide relevant posts.
+_TITLE_GROUPS = {
+    "Program Director / Program Manager": (
+        '("Program Manager" OR "Senior Program Manager" OR "Program Director" OR '
+        '"IT Program Manager" OR "Technical Program Manager" OR '
+        '"Software Program Manager" OR "Technology Program Manager" OR '
+        '"Program Management Director")'
+    ),
+    "Project Director / Project Manager": (
+        '("Project Manager" OR "Senior Project Manager" OR "Project Director" OR '
+        '"IT Project Manager" OR "Technical Project Manager" OR '
+        '"Software Project Manager" OR "Technology Project Manager" OR '
+        '"Project Management Director")'
+    ),
+    "Delivery Director / Delivery Manager": (
+        '("Delivery Manager" OR "Senior Delivery Manager" OR "Delivery Director" OR '
+        '"Head of Delivery" OR "IT Delivery Manager" OR "Technology Delivery Manager" OR '
+        '"Software Delivery Manager" OR "Service Delivery Manager" OR '
+        '"Client Delivery Manager")'
+    ),
+    "CTO / Technology Director": (
+        '("Chief Technology Officer" OR CTO OR "Technology Director" OR '
+        '"Director of Technology" OR "VP Technology" OR "Vice President Technology" OR '
+        '"IT Director" OR "Director of IT" OR "Head of Technology" OR "Head of IT" OR '
+        '"Technology Head" OR "Chief Information Officer" OR CIO)'
+    ),
+    "Engineering Director / VP Engineering": (
+        '("Engineering Director" OR "Director of Engineering" OR "VP Engineering" OR '
+        '"Vice President Engineering" OR "Head of Engineering" OR '
+        '"Software Engineering Director" OR "Director Software Development" OR '
+        '"Head of Software Development" OR "Application Development Director" OR '
+        '"Development Manager")'
+    ),
+    "Product Director / Product Management": (
+        '("Product Director" OR "Director of Product" OR "VP Product" OR '
+        '"Vice President Product" OR "Chief Product Officer" OR CPO OR '
+        '"Head of Product" OR "Senior Product Manager" OR '
+        '"Product Management Director" OR "Technical Product Manager" OR '
+        '"SaaS Product Manager")'
+    ),
+    "Digital Transformation Director": (
+        '("Digital Transformation Director" OR "Director Digital Transformation" OR '
+        '"Head of Digital Transformation" OR "IT Transformation Director" OR '
+        '"Business Transformation Director" OR "Digital Strategy Director" OR '
+        '"Technology Transformation Manager" OR "Transformation Program Director")'
+    ),
+    "COO / Business Operations Director": (
+        '("Chief Operating Officer" OR COO OR "Operations Director" OR '
+        '"Director of Operations" OR "Business Operations Director" OR '
+        '"Head of Operations" OR "Technology Operations Director" OR '
+        '"VP Operations" OR "Vice President Operations")'
+    ),
+    "PMO Director / Portfolio Management": (
+        '("PMO Director" OR "Director of PMO" OR "Head of PMO" OR "PMO Manager" OR '
+        '"Portfolio Director" OR "Director of Portfolio Management" OR '
+        '"Program Portfolio Manager" OR "Portfolio Management")'
+    ),
+    "SaaS Director / SaaS Operations": (
+        '("SaaS Director" OR "Director of SaaS" OR "Head of SaaS" OR '
+        '"SaaS Operations Director" OR "SaaS Operations Manager" OR '
+        '"Software as a Service" OR "SaaS Business Head" OR "SaaS Product Director")'
+    ),
+    "Strategy & Transformation Director": (
+        '("Strategy Director" OR "Director of Strategy" OR '
+        '"Business Transformation Director" OR "Strategic Transformation Director" OR '
+        '"Head of Business Transformation" OR "Technology Strategy Director" OR '
+        '"Strategy and Transformation" OR "Transformation Director")'
+    ),
+}
+
+ROLE_QUERY_BODIES = {
+    name: f"site:linkedin.com/posts/ {titles} {_HIRING} {_CV}"
+    for name, titles in _TITLE_GROUPS.items()
+}
+
+
 def build_search_url(role_name: str, after: str, before: str) -> str:
-    query = (
-        f'site:linkedin.com/posts/ "{role_name}" '
-        f'("hiring" OR "we are hiring" OR "urgent hiring") '
-        f'("send CV" OR "send your CV" OR "email your CV" OR "share your resume" OR "send resume") '
-        f'"@" after:{after} before:{before}'
-    )
+    body = ROLE_QUERY_BODIES.get(role_name)
+    if body is None:
+        body = (
+            f'site:linkedin.com/posts/ "{role_name}" {_HIRING} {_CV}'
+        )
+    query = f"{body} after:{after} before:{before}"
     return "https://www.google.com/search?q=" + quote_plus(query)
 
 
@@ -108,14 +209,14 @@ code {{ background:#eef0f4; padding:2px 5px; border-radius:4px; }}
 <main>
 <header>
 <h1>LinkedIn Recruitment Search</h1>
-<p class="sub">Five targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
+<p class="sub">Eleven targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
 <div class="date">Date filter: {escape(display)}</div>
 </header>
-<p class="hint">Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and include an <code>@</code> condition to help surface posts containing email addresses. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).</p>
+<p class="hint">Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and combine role-title, hiring, and CV/contact language. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).</p>
 <section class="cards">
 {cards_html}
 </section>
-<footer>Google's <code>@</code> condition is a search hint, not a guarantee that every result contains an email address. Google may also display an indexed date that differs from the actual LinkedIn publication date.</footer>
+<footer>Extract and verify email addresses from the posts after discovery. Google may also display an indexed date that differs from the actual LinkedIn publication date.</footer>
 </main>
 </body>
 </html>
