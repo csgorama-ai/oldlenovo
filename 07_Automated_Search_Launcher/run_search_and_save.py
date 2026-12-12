@@ -17,6 +17,7 @@ What it does (nothing in scripts 01-06 is modified; script 01 is only imported t
 
 One-time setup:  RUN_07A_Setup_Browser.bat      Daily:  RUN_07B_Run_Daily_Searches.bat
 Keys while it waits:  S = skip this query   R = reload the tab   Q = stop (progress is kept, run again to resume)
+                      E = accept a soft-block / yeti page as genuinely empty
                       D = stop waiting for "Save all tabs" (what has arrived is kept)
 """
 
@@ -66,7 +67,9 @@ TEST_CARDS = ("Program Director / Program Manager", "Project Director / Project 
               "Delivery Director / Delivery Manager", "Profile: Tamer Omar")
 MIN_PAGES_TO_JUDGE = 5      # any OTHER card Script 1 rates red is skipped only once 5+ saved pages back that up
 DELAY_MIN, DELAY_MAX = 8, 20                        # seconds between queries (random, to look human)
+SOFT_BLOCK_COOLDOWN = (25, 45)                      # longer pause after Google's fake "no results" yeti page
 RESULT_TIMEOUT = 600                                # seconds to wait for a results page (CAPTCHA etc.)
+SOFT_BLOCK_AUTO_RELOADS = 2                         # auto-reloads before asking you to fix a soft block
 SAVE_WAIT = 30                                      # seconds to wait for SingleFile before asking you to click it
 SAVE_MANUAL_WAIT = 180                              # seconds to wait for your manual SingleFile click
 BATCH_SAVE_WAIT = 900                               # seconds to wait for "Save all tabs" to deliver every file
@@ -279,13 +282,12 @@ def scan_staging(staging: Path, by_match: dict, state: State, dest_root: Path, q
         if state.done.get(item.key) == "saved":
             reject(f, "duplicate"); continue
         if count_result_links(f) == 0:
+            # Often Google's soft-block yeti page ("did not match any documents"), not a real empty search.
+            # Do not mark empty — leave the query unfinished so the next run retries it.
             reject(f, "no_results")
-            # The saved page shows Google had no results: stop waiting for it (it is retried on the next run).
-            if state.done.get(item.key) != "saved":
-                state.set(item.key, "empty")
-                if not quiet:
-                    log(f"   {item.card}, page {item.page}: Google showed no results - not waiting for it "
-                        "(tried again on the next run)")
+            if not quiet:
+                log(f"   {item.card}, page {item.page}: saved page had no LinkedIn results "
+                    "(often a Google soft block) - left unfinished for retry")
             continue
         target = unique_target(dest_root)
         shutil.move(str(f), str(target))
@@ -410,8 +412,10 @@ def classify(info: dict) -> str:
         return "consent"
     if "/sorry/" in url or info.get("recaptcha") or "unusual traffic" in text or "not a robot" in text:
         return "captcha"
+    # Google often shows the yeti / "did not match any documents" page when it is rate-limiting,
+    # not when the query is truly empty. Treat that as a soft block and wait / retry.
     if "did not match any documents" in text or "no results found for" in text:
-        return "empty"                  # checked before counting links: Google's empty page has links of its own
+        return "soft_block"
     if info.get("posts", 0) > 0:
         return "results"
     if info.get("ready") != "complete":
@@ -431,6 +435,7 @@ class Runner:
         self.result: dict[str, str] = {}
         # card -> page number -> {posts, next, ...} from the live tab (used to skip page 2/3 when short)
         self.page_info_by_card: dict[str, dict[int, dict]] = {}
+        self.saw_soft_block = False
 
     def close_old_tabs(self) -> None:
         """Close tabs left from earlier runs so "Save all tabs" saves only today's queries.
@@ -493,7 +498,8 @@ class Runner:
         d.switch_to.new_window("tab")
 
     def wait_for_results(self, item: Item) -> tuple[str, dict]:
-        start, last_note, retried_empty = time.time(), 0.0, False
+        start, last_note = time.time(), 0.0
+        soft_reloads = 0
         shown: str | None = None
         while True:
             self.scan()
@@ -501,16 +507,25 @@ class Runner:
             kind = classify(info)
             if kind == "results":
                 return "results", info
-            if kind == "empty":
-                if not retried_empty:          # Google sometimes returns a bogus empty page: look once more
-                    retried_empty = True
-                    log("   empty page - reloading once to be sure")
-                    time.sleep(10)
+            if kind == "soft_block":
+                self.saw_soft_block = True
+                if soft_reloads < SOFT_BLOCK_AUTO_RELOADS:
+                    soft_reloads += 1
+                    wait = 12 + soft_reloads * 8
+                    log(f"   Google soft block (yeti / 'no documents') - auto-reload "
+                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s")
+                    time.sleep(wait)
                     self.driver.refresh()
                     time.sleep(4)
                     continue
-                return "empty", info
-            if kind in ("captcha", "consent") and shown != kind:
+                if shown != "soft_block":
+                    shown = "soft_block"
+                    print("\a", end="")
+                    log("   >>> Google is soft-blocking this query (fake 'no results' page).")
+                    log("       Wait a bit, press R to reload, or fix the tab. "
+                        "I continue when real results appear.")
+                    log("       [R] reload   [S] skip (retry later)   [E] accept as empty   [Q] quit")
+            elif kind in ("captcha", "consent") and shown != kind:
                 shown = kind
                 print("\a", end="")
                 what = "tick the 'I'm not a robot' box" if kind == "captcha" else "accept / dismiss the Google consent page"
@@ -521,13 +536,18 @@ class Runner:
             key = poll_key()
             if key == "s":
                 return "skip", info
+            if key == "e" and kind == "soft_block":
+                return "empty", info
             if key == "q":
                 return "quit", info
             if key == "r":
                 self.driver.refresh()
+                soft_reloads = 0          # allow another auto-reload cycle after a manual reload
+                shown = None
             if time.time() - start > RESULT_TIMEOUT:
-                return "timeout", info
-            if time.time() - last_note > 30 and kind in ("captcha", "consent", "unknown", "loading"):
+                # Soft block timed out: leave unfinished (skip), do not treat as real empty
+                return ("skip" if kind == "soft_block" else "timeout"), info
+            if time.time() - last_note > 30 and kind in ("captcha", "consent", "soft_block", "unknown", "loading"):
                 last_note = time.time()
                 log(f"   waiting ({kind})... {int(time.time() - start)}s")
             time.sleep(1)
@@ -579,8 +599,8 @@ class Runner:
     def run(self) -> None:
         first_tab = True
         opened: list[Item] = []
-        # "empty" pages are tried again on the next run: Google sometimes returns an empty page by mistake
-        todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a")]
+        # soft-block / skip / timeout stay unfinished and are retried; only saved / empty / n/a are done
+        todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
         if todo:
             self.close_old_tabs()
@@ -619,14 +639,17 @@ class Runner:
                 self.state.set(item.key, "empty")
                 self.result[item.key] = "empty"
                 self.remember_page(item, {"posts": 0, "next": False})
-                log("   Google returned no results for this search"
-                    + ("" if item.page == 1 else f" (page {item.page})"))
+                log("   Accepted as genuinely empty"
+                    + ("" if item.page == 1 else f" (page {item.page})")
+                    + " - later pages for this card will be skipped")
             else:
                 self.result[item.key] = status
                 log(f"   skipped ({status}) - it will be tried again on the next run")
             if n < len(todo):
-                pause = random.uniform(*self.delay)
-                log(f"   pause {pause:.0f}s")
+                lo, hi = SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
+                pause = random.uniform(lo, hi)
+                why = " (cooldown after soft block)" if self.saw_soft_block else ""
+                log(f"   pause {pause:.0f}s{why}")
                 end = time.time() + pause
                 while time.time() < end:
                     self.scan()

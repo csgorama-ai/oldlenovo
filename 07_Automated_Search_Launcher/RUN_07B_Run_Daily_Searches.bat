@@ -7,7 +7,7 @@ echo === Script 7B: automated searches ===
 echo Opens each job-role search (pages 1-3 when available) in its own Edge tab. If Google shows the
 echo "I'm not a robot" box, tick it and the run continues by itself.
 echo When every tab is open it beeps: right-click the SingleFile button ^> "Save all tabs".
-echo Keys: S = skip, R = reload, Q = stop (progress is kept), D = stop waiting for the save.
+echo Keys: S = skip, R = reload, E = accept soft-block as empty, Q = stop, D = stop waiting for the save.
 echo The browser stays open when this finishes. Next: run Script 2, then Script 3.
 echo.
 python "%~dp0run_search_and_save.py" %*
