@@ -113,6 +113,19 @@ def poll_key() -> str:
     return ""
 
 
+def alert_beep(times: int = 1, gap: float = 0.35) -> None:
+    """Audible alert when your attention is needed (soft block, CAPTCHA, Save all tabs, etc.)."""
+    for i in range(max(1, times)):
+        try:
+            import winsound
+            # Short system beep — more reliable on Windows than a lone \\a
+            winsound.Beep(1200, 220)
+        except Exception:
+            print("\a", end="", flush=True)
+        if i + 1 < times:
+            time.sleep(gap)
+
+
 # =====================================================================================
 # importing Script 1 (read-only) to build exactly the same queries
 # =====================================================================================
@@ -466,7 +479,7 @@ class Runner:
         left = pending()
         if not left:
             return
-        print("\a", end="")
+        alert_beep(5)
         log(f">>> All {len(opened)} query tab(s) are open. Right-click the SingleFile button > 'Save all tabs'.")
         log("    I will pick up the files by myself.   [D] stop waiting   [Q] quit")
         deadline, last = time.time() + BATCH_SAVE_WAIT, 0.0
@@ -520,18 +533,19 @@ class Runner:
                     continue
                 if shown != "soft_block":
                     shown = "soft_block"
-                    print("\a", end="")
+                    alert_beep(5)   # needs your attention — soft block will not clear by itself
                     log("   >>> Google is soft-blocking this query (fake 'no results' page).")
                     log("       Wait a bit, press R to reload, or fix the tab. "
                         "I continue when real results appear.")
                     log("       [R] reload   [S] skip (retry later)   [E] accept as empty   [Q] quit")
             elif kind in ("captcha", "consent") and shown != kind:
                 shown = kind
-                print("\a", end="")
+                alert_beep(5)
                 what = "tick the 'I'm not a robot' box" if kind == "captcha" else "accept / dismiss the Google consent page"
                 log(f"   >>> Please {what} in the browser. I will carry on by myself.   [S] skip   [Q] quit")
             elif kind == "unknown" and time.time() - start > 60 and shown != "unknown":
                 shown = "unknown"
+                alert_beep(3)
                 log("   >>> This tab is not a results page. Fix it in the browser if you can.   [S] skip   [R] reload   [Q] quit")
             key = poll_key()
             if key == "s":
@@ -560,7 +574,7 @@ class Runner:
             time.sleep(1)
         log("   >>> SingleFile has not saved this page yet. Click the SingleFile button on this tab "
             "(or switch on its auto-save: right-click the button > Auto-save > all tabs).   [S] skip   [Q] quit")
-        print("\a", end="")
+        alert_beep(5)
         deadline = time.time() + SAVE_MANUAL_WAIT
         while time.time() < deadline:
             if item.key in self.scan() or self.state.done.get(item.key) == "saved":
