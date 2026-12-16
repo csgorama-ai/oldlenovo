@@ -43,15 +43,9 @@ OUT_PS1 = "Open-LinkedIn-Recruitment-Search.ps1"
 OUT_BAT = "Open-LinkedIn-Recruitment-Search.bat"
 OUT_HTML = "linkedin_recruitment_searches.html"
 
-# Shared hiring + CV/contact clauses (kept short — long OR lists make Google soft-block more often)
-_HIRING = (
-    '(hiring OR "looking for" OR recruitment OR recruiting OR '
-    "vacancy OR vacancies OR opening OR openings)"
-)
-_CV = (
-    '("send CV" OR "send your CV" OR "send resume" OR "send your resume" OR '
-    '"share your CV" OR "email your CV" OR "DM me" OR "apply here")'
-)
+# Shared hiring + CV/contact clauses (short on purpose — long OR lists invite Google soft blocks)
+_HIRING = '(hiring OR "looking for" OR opening OR openings)'
+_CV = '("send CV" OR "send your CV" OR "send resume" OR "send your resume" OR "apply here")'
 
 ROLES = [
     ("Program Director / Program Manager", "Program leadership hiring posts asking for CV/resume or apply."),
@@ -82,7 +76,7 @@ CUSTOM_QUERY_BODIES: dict[str, str] = {}
 # "Name" must be the name as it appears in the post title ("<Name>'s Post").
 PROFILE_CSV = SCRIPT_DIR / "profile_cards.csv"
 PROFILE_PERIOD = "w"          # Google time filter: "d" day, "w" week, "m" month
-_PROFILE_HIRING = '(hiring OR "looking for" OR position OR opening OR openings)'
+_PROFILE_HIRING = '(hiring OR "looking for" OR opening OR openings)'
 
 
 def load_profile_cards(path: Path = PROFILE_CSV) -> dict[str, str]:
