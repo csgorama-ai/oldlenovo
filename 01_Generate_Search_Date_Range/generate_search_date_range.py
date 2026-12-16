@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
 from html import escape
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
@@ -42,22 +43,14 @@ OUT_PS1 = "Open-LinkedIn-Recruitment-Search.ps1"
 OUT_BAT = "Open-LinkedIn-Recruitment-Search.bat"
 OUT_HTML = "linkedin_recruitment_searches.html"
 
-# Shared hiring + CV/contact clauses from LinkedIn_Recruitment_Search_Queries.docx
+# Shared hiring + CV/contact clauses (kept short — long OR lists make Google soft-block more often)
 _HIRING = (
-    "(hiring OR \"we are hiring\" OR \"we're hiring\" OR \"urgent hiring\" OR "
-    '"immediate hiring" OR "actively hiring" OR "now hiring" OR "looking for" OR '
-    '"seeking candidates" OR recruitment OR recruiting OR vacancy OR vacancies OR '
-    'opening OR openings OR "job opportunity" OR "join our team" OR '
-    '"immediate requirement" OR "urgent requirement" OR "walk-in interview" OR '
-    '"talent acquisition")'
+    '(hiring OR "looking for" OR recruitment OR recruiting OR '
+    "vacancy OR vacancies OR opening OR openings)"
 )
 _CV = (
-    '("send CV" OR "send your CV" OR "share your CV" OR "email your CV" OR '
-    '"forward your CV" OR "drop your CV" OR "send resume" OR "send your resume" OR '
-    '"share your resume" OR "email your resume" OR "forward your resume" OR '
-    '"drop your resume" OR "mail your CV" OR "mail your resume" OR "DM your CV" OR '
-    '"DM me" OR "share your profile" OR "send your profile" OR '
-    '"interested candidates" OR "apply here" OR "reach out to me" OR "email me")'
+    '("send CV" OR "send your CV" OR "send resume" OR "send your resume" OR '
+    '"share your CV" OR "email your CV" OR "DM me" OR "apply here")'
 )
 
 ROLES = [
@@ -72,7 +65,45 @@ ROLES = [
     ("PMO Director / Portfolio Management", "PMO and portfolio leadership hiring posts."),
     ("SaaS Director / SaaS Operations", "SaaS director and operations hiring posts."),
     ("Strategy & Transformation Director", "Strategy and transformation leadership hiring posts."),
+    ("GCC / India Leadership", "GCC head and India leadership hiring posts."),
+    ("AI / GenAI Program Leadership", "AI program, AI transformation and GenAI leadership hiring posts."),
+    ("Telecom OSS/BSS & Billing", "Telecom OSS/BSS, billing and revenue platform delivery hiring posts."),
 ]
+# The TPO / campus placement search moved to 06_TPO_Campus_Contacts (RUN_06A opens it).
+
+# Cards with their own full query (no role-title / hiring / CV clauses). Dates are added as usual.
+# Hashtags: Google matches the word without '#', so both "#campushiring" and "campus hiring" are listed.
+CUSTOM_QUERY_BODIES: dict[str, str] = {}
+
+# Profile cards search by the poster's NAME (searching by URL handle, e.g. site:linkedin.com/posts/taomar_,
+# returned only one result). Google's after:/before: returned zero results for a name search, so these
+# cards use Google's own "Past week" time filter instead of the dashboard date range.
+# The list lives in profile_cards.csv beside this script: one card per row with Active = yes.
+# "Name" must be the name as it appears in the post title ("<Name>'s Post").
+PROFILE_CSV = SCRIPT_DIR / "profile_cards.csv"
+PROFILE_PERIOD = "w"          # Google time filter: "d" day, "w" week, "m" month
+_PROFILE_HIRING = '(hiring OR "looking for" OR position OR opening OR openings)'
+
+
+def load_profile_cards(path: Path = PROFILE_CSV) -> dict[str, str]:
+    """Card name -> person name, from the CSV. Missing file = no profile cards."""
+    import csv
+
+    cards: dict[str, str] = {}
+    if not path.exists():
+        print(f"(No {path.name} found - no profile cards.)")
+        return cards
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            name = (row.get("Name") or "").strip()
+            active = (row.get("Active") or "yes").strip().lower()
+            if name and active not in ("no", "n", "false", "0"):
+                cards[f"Profile: {name}"] = name
+    return cards
+
+
+PROFILE_CARDS = load_profile_cards()
+ROLES.extend((card, "Profile search by name") for card in PROFILE_CARDS)
 
 # Role-specific title groups + shared hiring/CV clauses (dates appended by build_search_url).
 # No @ filter — Google handles punctuation inconsistently and can hide relevant posts.
@@ -143,15 +174,53 @@ _TITLE_GROUPS = {
         '"Head of Business Transformation" OR "Technology Strategy Director" OR '
         '"Strategy and Transformation" OR "Transformation Director")'
     ),
+    "GCC / India Leadership": (
+        '("GCC Head" OR "Head of GCC" OR "GCC Leader" OR "GCC Director" OR '
+        '"Global Capability Center" OR "Global Capability Centre" OR "India Head" OR '
+        '"Head of India" OR "Country Head India" OR "India Country Manager" OR '
+        '"India Managing Director" OR "Head of India Operations")'
+    ),
+    "AI / GenAI Program Leadership": (
+        '("AI Program Manager" OR "AI Program Director" OR "AI Transformation" OR '
+        '"Head of AI" OR "Director of AI" OR "AI Director" OR "GenAI Lead" OR '
+        '"GenAI Program Manager" OR "Generative AI Program" OR "AI Delivery Manager" OR '
+        '"AI Product Manager" OR "AI Strategy Director" OR "AI Practice Head")'
+    ),
+    "Telecom OSS/BSS & Billing": (
+        '("OSS/BSS" OR "BSS Program Manager" OR "OSS Program Manager" OR '
+        '"Telecom Program Manager" OR "Telecom Delivery Manager" OR '
+        '"Telecom Project Manager" OR "Telecom Transformation" OR '
+        '"Billing Program Manager" OR "Billing Transformation" OR '
+        '"Revenue Management" OR "Telecom Delivery Director")'
+    ),
 }
 
 ROLE_QUERY_BODIES = {
     name: f"site:linkedin.com/posts/ {titles} {_HIRING} {_CV}"
     for name, titles in _TITLE_GROUPS.items()
 }
+ROLE_QUERY_BODIES.update(CUSTOM_QUERY_BODIES)
+# Cards whose saved pages must go to Script 6's inbox instead of the project root.
+SEPARATE_FOLDER_CARDS: set[str] = set()
+
+
+# Per-person replacement for the default hiring clause (people not listed here use _PROFILE_HIRING).
+_PROFILE_CLAUSE_OVERRIDES = {
+    "Tamer Omar": '("program manager" OR "project manager")',
+}
+
+
+def profile_query(person: str) -> str:
+    clause = _PROFILE_CLAUSE_OVERRIDES.get(person, _PROFILE_HIRING)
+    return f'site:linkedin.com/posts "{person}" {clause}'
 
 
 def build_search_url(role_name: str, after: str, before: str) -> str:
+    person = PROFILE_CARDS.get(role_name)
+    if person:
+        # No after:/before: here - see PROFILE_CARDS note. Uses Google's time filter instead.
+        return ("https://www.google.com/search?q=" + quote_plus(profile_query(person))
+                + f"&tbs=qdr:{PROFILE_PERIOD}")
     body = ROLE_QUERY_BODIES.get(role_name)
     if body is None:
         body = (
@@ -161,19 +230,108 @@ def build_search_url(role_name: str, after: str, before: str) -> str:
     return "https://www.google.com/search?q=" + quote_plus(query)
 
 
-def build_html(after: date, before_exclusive: date, display_start: date, display_end: date) -> str:
+# --- Card performance (shown as a colour badge on each dashboard card) -------------
+# Rating rules (change here if you want stricter / looser colours):
+MIN_POSTS_FOR_GOOD = 20      # fewer posts than this across all saved pages -> red "Skip"
+MIN_USABLE_PER_100 = 5.0     # usable emails (sent + pending) per 100 posts below this -> amber
+ARCHIVE_HTML = ROOT / "archive" / "LinkedIn-Post_HTML"
+
+
+def card_performance(conn) -> dict[str, dict]:
+    """
+    Per-card history built from previously saved Google result pages.
+    Each saved page records the search URL; the title group in it identifies the card.
+    Post counts come from processed_html_files, email counts from email_queue.
+    """
+    card_by_file: dict[str, str] = {}
+    for folder in (ARCHIVE_HTML, ROOT, SCRIPT_DIR):
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("LinkedIn-Post*.html"):
+            try:
+                with path.open(encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(2000)
+            except OSError:
+                continue
+            m = re.search(r"url:\s*(\S+)", head)
+            if not m:
+                continue
+            query = parse_qs(urlparse(m.group(1)).query).get("q", [""])[0]
+            for name, titles in _TITLE_GROUPS.items():
+                if titles in query:
+                    card_by_file[path.name.lower()] = name
+                    break
+            else:
+                for name, person in PROFILE_CARDS.items():
+                    if f'"{person}"' in query and _PROFILE_HIRING in query:
+                        card_by_file[path.name.lower()] = name
+                        break
+
+    stats = {
+        name: {"files": 0, "posts": 0, "queued": 0, "sent": 0, "pending": 0}
+        for name, _ in ROLES
+    }
+    for row in conn.execute("SELECT filename, posts_found FROM processed_html_files"):
+        card = card_by_file.get((row["filename"] or "").lower())
+        if card in stats:
+            stats[card]["files"] += 1
+            stats[card]["posts"] += int(row["posts_found"] or 0)
+    for row in conn.execute("SELECT source_file, status FROM email_queue"):
+        card = card_by_file.get((row["source_file"] or "").lower())
+        if card in stats:
+            stats[card]["queued"] += 1
+            if row["status"] in ("sent", "pending"):
+                stats[card][row["status"]] += 1
+    return stats
+
+
+def rate_card(s: dict | None, is_profile: bool = False) -> tuple[str, str, str]:
+    """Return (level, badge text, detail text). Level: new / red / amber / green.
+    Profile cards naturally return few posts, so the 'very few results' rule is not applied to them."""
+    if not s or s["files"] == 0:
+        return "new", "New - no data yet", "No saved pages for this card yet."
+    usable = s["sent"] + s["pending"]
+    detail = (
+        f"Pages saved: {s['files']} | Posts found: {s['posts']} | "
+        f"Emails queued: {s['queued']} | Usable (sent or pending): {usable}"
+    )
+    if s["posts"] == 0:
+        return "red", "SKIP - no results", detail
+    if s["posts"] < MIN_POSTS_FOR_GOOD and not is_profile:
+        return "red", "SKIP - very few results", detail
+    per_100 = 100.0 * usable / s["posts"]
+    if per_100 < MIN_USABLE_PER_100:
+        return "amber", "Low yield", detail
+    return "green", "Good yield", detail
+
+
+def build_html(
+    after: date,
+    before_exclusive: date,
+    display_start: date,
+    display_end: date,
+    perf: dict[str, dict] | None = None,
+) -> str:
     after_s = after.isoformat()
     before_s = before_exclusive.isoformat()
     display = f"{display_start.strftime('%d %b %Y')} - {display_end.strftime('%d %b %Y')}"
+    perf = perf or {}
 
     cards = []
     for index, (name, desc) in enumerate(ROLES, start=1):
         url = build_search_url(name, after_s, before_s)
         label = f"{index}. {name}"
+        level, badge, detail = rate_card(perf.get(name), name in PROFILE_CARDS)
+        tip = f"{badge} - {detail}"
+        if name in PROFILE_CARDS:
+            tip += " | Uses Google's 'Past week' filter, not the date range above."
+        if name in SEPARATE_FOLDER_CARDS:
+            label += " - save to folder 06"
+            tip = ("Save these pages into 06_TPO_Campus_Contacts\\inbox, NOT the project root "
+                   "(Script 2 would email them a job application). Then run Script 6.")
         cards.append(
-            f"""    <a class="card" href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">
+            f"""    <a class="card {level}" href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer" title="{escape(tip, quote=True)}">
       <div class="role">{escape(label)}</div>
-      <div class="desc">{escape(desc)}</div>
       <span class="open">Search Google &#8599;</span>
     </a>"""
         )
@@ -202,6 +360,13 @@ a.card:hover {{ transform:translateY(-2px); border-color:#93b4ff; }}
 .role {{ font-size:18px; font-weight:700; margin-bottom:6px; }}
 .desc {{ color:var(--muted); font-size:14px; }}
 .open {{ display:inline-block; margin-top:14px; color:var(--blue); font-weight:600; font-size:14px; }}
+a.card {{ padding:12px 16px; border-left-width:8px; }}
+a.card .role {{ font-size:16px; margin-bottom:2px; }}
+a.card .open {{ margin-top:4px; }}
+a.card.red {{ border-left-color:#d92d20; background:#fee4e2; }}
+a.card.amber {{ border-left-color:#f79009; background:#fef0c7; }}
+a.card.green {{ border-left-color:#12b76a; background:#d1fadf; }}
+a.card.new {{ border-left-color:#6172f3; background:#e0eaff; }}
 footer {{ margin-top:24px; color:var(--muted); font-size:13px; }}
 code {{ background:#eef0f4; padding:2px 5px; border-radius:4px; }}
 </style>
@@ -210,10 +375,12 @@ code {{ background:#eef0f4; padding:2px 5px; border-radius:4px; }}
 <main>
 <header>
 <h1>LinkedIn Recruitment Search</h1>
-<p class="sub">Eleven targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
+<p class="sub">{len(ROLES)} targeted Google searches for LinkedIn hiring posts asking candidates to email a CV or resume.</p>
 <div class="date">Date filter: {escape(display)}</div>
 </header>
-<p class="hint">Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and combine role-title, hiring, and CV/contact language. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).</p>
+<p class="hint">Each card opens Google search results in a new Edge tab. Searches are restricted to LinkedIn post URLs and combine role-title, hiring, and CV/contact language. Save result pages as <code>LinkedIn-Post (....).html</code> into the project root folder (or the Script 1 folder).<br>
+Colors come from your past results: <strong style="color:#b42318">red</strong> = skip (very few results), <strong style="color:#b54708">amber</strong> = low yield, <strong style="color:#067647">green</strong> = good yield, <strong style="color:#3538cd">blue</strong> = new, no data yet. Hover a card for its numbers.<br>
+<strong>Profile:</strong> cards search one recruiter by name and use Google's <em>Past week</em> filter, not the date range above, so they can repeat posts from earlier runs.</p>
 <section class="cards">
 {cards_html}
 </section>
@@ -309,8 +476,10 @@ def dates_from_last_run(conn) -> tuple[list[date], date, date] | None:
             cur += timedelta(days=1)
     if not date_list:
         return None
-    after = date.fromisoformat(row["after_date"])
-    before_exclusive = date.fromisoformat(row["before_date"])
+    # Google's after: INCLUDES its date, before: EXCLUDES it. Recompute from the covered
+    # days (older DB rows stored after = first day - 1, which re-searched one extra day).
+    after = date_list[0]
+    before_exclusive = date_list[-1] + timedelta(days=1)
     return date_list, after, before_exclusive
 
 
@@ -366,8 +535,8 @@ def main() -> int:
         dates = uncovered
         first = dates[0]
         last = dates[-1]
-        after = first - timedelta(days=1)
-        before_exclusive = last + timedelta(days=1)
+        after = first  # Google after: is inclusive
+        before_exclusive = last + timedelta(days=1)  # before: is exclusive
         print(
             "Will generate for NEW uncovered dates: "
             + ", ".join(d.strftime("%d %b %Y") for d in dates)
@@ -391,14 +560,27 @@ def main() -> int:
         else:
             dates = list(window)
             first, last = dates[0], dates[-1]
-            after = first - timedelta(days=1)
-            before_exclusive = last + timedelta(days=1)
+            after = first  # Google after: is inclusive
+            before_exclusive = last + timedelta(days=1)  # before: is exclusive
             print(
                 "No prior run in DB — using full window: "
                 + ", ".join(d.strftime("%d %b %Y") for d in dates)
             )
 
     display = f"{first.strftime('%d %b %Y')} - {last.strftime('%d %b %Y')}"
+
+    try:
+        perf = card_performance(conn)
+    except Exception as exc:  # noqa: BLE001 - badges are optional; never block generation
+        print(f"(Card performance badges skipped: {exc})")
+        perf = {}
+    if perf:
+        print("Card performance (from past saved pages):")
+        for index, (name, _desc) in enumerate(ROLES, start=1):
+            level, badge, _detail = rate_card(perf.get(name), name in PROFILE_CARDS)
+            s = perf.get(name) or {}
+            print(f"  {index:>2}. {name:<40} [{level.upper():<5}] {badge}"
+                  f" (posts={s.get('posts', 0)}, queued={s.get('queued', 0)})")
 
     if args.dry_run:
         print(f"DRY RUN after:{after.isoformat()} before:{before_exclusive.isoformat()}")
@@ -407,7 +589,7 @@ def main() -> int:
         return 0
 
     run_id = new_run_id()
-    html = build_html(after, before_exclusive, first, last)
+    html = build_html(after, before_exclusive, first, last, perf)
     ps1 = build_ps1(display, after.isoformat(), before_exclusive.isoformat())
     bat = build_bat()
     write_outputs(html, ps1, bat)
