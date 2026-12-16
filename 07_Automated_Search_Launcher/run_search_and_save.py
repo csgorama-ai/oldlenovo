@@ -16,9 +16,11 @@ What it does (nothing in scripts 01-06 is modified; script 01 is only imported t
   5. When every page is done, the days are recorded as covered (same tables Script 1 uses).
 
 One-time setup:  RUN_07A_Setup_Browser.bat      Daily:  RUN_07B_Run_Daily_Searches.bat
-Keys while it waits:  S = skip this query   R = reload the tab   Q = stop (progress is kept, run again to resume)
-                      E = accept a soft-block / yeti page as genuinely empty
+Keys while it waits:  S = skip this query   R = reload the tab   Q / Ctrl+C = stop (asks to mark days covered; default Yes)
+                      E = accept a soft-block / yeti page as genuinely empty (during soft-block retries)
                       D = stop waiting for "Save all tabs" (what has arrived is kept)
+Soft block: auto-reloads a few times, then skips to the next query (retried on a later run).
+  If you closed the window without answering:  python run_search_and_save.py --mark-covered
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ MIN_PAGES_TO_JUDGE = 5      # any OTHER card Script 1 rates red is skipped only 
 DELAY_MIN, DELAY_MAX = 8, 20                        # seconds between queries (random, to look human)
 SOFT_BLOCK_COOLDOWN = (25, 45)                      # longer pause after Google's fake "no results" yeti page
 RESULT_TIMEOUT = 600                                # seconds to wait for a results page (CAPTCHA etc.)
-SOFT_BLOCK_AUTO_RELOADS = 2                         # auto-reloads before asking you to fix a soft block
+SOFT_BLOCK_AUTO_RELOADS = 3                         # auto-reloads, then skip to the next query
 SAVE_WAIT = 30                                      # seconds to wait for SingleFile before asking you to click it
 SAVE_MANUAL_WAIT = 180                              # seconds to wait for your manual SingleFile click
 BATCH_SAVE_WAIT = 900                               # seconds to wait for "Save all tabs" to deliver every file
@@ -510,6 +512,17 @@ class Runner:
             return
         d.switch_to.new_window("tab")
 
+    def _pause_interruptible(self, seconds: float, *, allow_empty: bool = False) -> str | None:
+        """Sleep while still scanning staging and accepting S/R/Q/(E). Returns the key, or None."""
+        end = time.time() + max(0.0, seconds)
+        while time.time() < end:
+            self.scan()
+            key = poll_key()
+            if key in ("s", "q", "r") or (allow_empty and key == "e"):
+                return key
+            time.sleep(0.5)
+        return None
+
     def wait_for_results(self, item: Item) -> tuple[str, dict]:
         start, last_note = time.time(), 0.0
         soft_reloads = 0
@@ -526,18 +539,31 @@ class Runner:
                     soft_reloads += 1
                     wait = 12 + soft_reloads * 8
                     log(f"   Google soft block (yeti / 'no documents') - auto-reload "
-                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s")
-                    time.sleep(wait)
+                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s "
+                        f"[S] skip now  [E] empty  [Q] quit")
+                    key = self._pause_interruptible(wait, allow_empty=True)
+                    if key == "s":
+                        return "skip", info
+                    if key == "e":
+                        return "empty", info
+                    if key == "q":
+                        return "quit", info
+                    if key == "r":
+                        soft_reloads = max(0, soft_reloads - 1)
                     self.driver.refresh()
-                    time.sleep(4)
+                    key = self._pause_interruptible(4, allow_empty=True)
+                    if key == "s":
+                        return "skip", info
+                    if key == "e":
+                        return "empty", info
+                    if key == "q":
+                        return "quit", info
                     continue
-                if shown != "soft_block":
-                    shown = "soft_block"
-                    alert_beep(5)   # needs your attention — soft block will not clear by itself
-                    log("   >>> Google is soft-blocking this query (fake 'no results' page).")
-                    log("       Wait a bit, press R to reload, or fix the tab. "
-                        "I continue when real results appear.")
-                    log("       [R] reload   [S] skip (retry later)   [E] accept as empty   [Q] quit")
+                # Retries exhausted: leave unfinished and move on (retried on a later run)
+                alert_beep(3)
+                log(f"   soft block still there after {SOFT_BLOCK_AUTO_RELOADS} reload(s) - "
+                    "skipping to the next query (will retry later)")
+                return "skip", info
             elif kind in ("captcha", "consent") and shown != kind:
                 shown = kind
                 alert_beep(5)
@@ -550,18 +576,14 @@ class Runner:
             key = poll_key()
             if key == "s":
                 return "skip", info
-            if key == "e" and kind == "soft_block":
-                return "empty", info
             if key == "q":
                 return "quit", info
             if key == "r":
                 self.driver.refresh()
-                soft_reloads = 0          # allow another auto-reload cycle after a manual reload
                 shown = None
             if time.time() - start > RESULT_TIMEOUT:
-                # Soft block timed out: leave unfinished (skip), do not treat as real empty
-                return ("skip" if kind == "soft_block" else "timeout"), info
-            if time.time() - last_note > 30 and kind in ("captcha", "consent", "soft_block", "unknown", "loading"):
+                return "timeout", info
+            if time.time() - last_note > 30 and kind in ("captcha", "consent", "unknown", "loading"):
                 last_note = time.time()
                 log(f"   waiting ({kind})... {int(time.time() - start)}s")
             time.sleep(1)
@@ -753,6 +775,9 @@ def main() -> int:
                     help="Test run: only the TEST_CARDS (3 job roles + Tamer Omar); days are not recorded as covered.")
     ap.add_argument("--force", action="store_true", help="Ignore coverage and use the full 5-day window (testing; never records).")
     ap.add_argument("--reset", action="store_true", help="Forget progress of an interrupted run.")
+    ap.add_argument("--mark-covered", action="store_true",
+                    help="Mark today's uncovered search days as covered (no browser). Use after stopping early "
+                         "so the next run does not search the same days again.")
     ap.add_argument("--save-mode", choices=("batch", "auto"), default="batch",
                     help="batch (default): open all tabs, then you click SingleFile > Save all tabs once. "
                          "auto: SingleFile auto-save saves each tab as it loads.")
@@ -775,6 +800,28 @@ def main() -> int:
         return 0
     after, before_excl = dates[0], dates[-1] + timedelta(days=1)
     log(f"Days to search: {', '.join(d.strftime('%d %b') for d in dates)}  (after:{after} before:{before_excl})")
+
+    def record_days_covered(state: State | None = None) -> None:
+        run_id = s1.new_run_id()
+        conn.execute(
+            "INSERT INTO search_runs(run_id, created_at, after_date, before_date, dates_json) VALUES (?, ?, ?, ?, ?)",
+            (run_id, s1.now_iso(), after.isoformat(), before_excl.isoformat(),
+             json.dumps([d.isoformat() for d in dates])),
+        )
+        conn.commit()
+        s1.mark_dates_covered(conn, dates, run_id)
+        if state is not None:
+            state.clear()
+        else:
+            State(f"{after}|{before_excl}").clear()
+        log(f"Recorded {len(dates)} day(s) as covered. Next: run Script 2, then Script 3.")
+
+    if args.mark_covered:
+        if args.no_record or args.force or args.test:
+            log("--mark-covered cannot be combined with --no-record / --force / --test.")
+            return 1
+        record_days_covered()
+        return 0
 
     if args.test:
         log("TEST RUN: only " + ", ".join(TEST_CARDS) + " - the days will NOT be recorded as covered.")
@@ -809,10 +856,10 @@ def main() -> int:
         runner.run()
     except KeyboardInterrupt:
         interrupted = True
-        log("Stopped. Progress is kept; run again to continue. The browser stays open.")
+        log("Stopped. What you already saved stays. The browser stays open.")
     except BrowserGone:
         interrupted = True
-        log("The browser window was closed. Progress is kept; run again to continue.")
+        log("The browser window was closed. What you already saved stays.")
 
     done = [i for i in items if state.done.get(i.key) in ("saved", "empty", "n/a")]
     saved = sum(1 for i in items if state.done.get(i.key) == "saved")
@@ -823,22 +870,27 @@ def main() -> int:
     for i in left:
         print(f"   not done: {i.card} (page {i.page})")
 
-    if interrupted:
-        return 1
-    record = not (args.no_record or args.force or args.test)
-    if left and record:
-        record = input("Some pages are not done. Mark the days as covered anyway? (y/N) ").strip().lower() == "y"
-    if record:
-        run_id = s1.new_run_id()
-        conn.execute("INSERT INTO search_runs(run_id, created_at, after_date, before_date, dates_json) VALUES (?, ?, ?, ?, ?)",
-                     (run_id, s1.now_iso(), after.isoformat(), before_excl.isoformat(), json.dumps([d.isoformat() for d in dates])))
-        conn.commit()
-        s1.mark_dates_covered(conn, dates, run_id)
-        state.clear()
-        log(f"Recorded {len(dates)} day(s) as covered. Next: run Script 2, then Script 3.")
+    can_record = not (args.no_record or args.force or args.test)
+    if not can_record:
+        log("Days NOT recorded as covered (--no-record / --force / --test).")
+        return 1 if interrupted else 0
+
+    # Default YES when stopping early or some pages left: treat downloads as the completed set
+    # so tomorrow's run does not search the same days again.
+    if interrupted or left:
+        prompt = ("Stopped early. Mark these days as covered with what you have downloaded? "
+                  "(Y/n) " if interrupted else
+                  "Some pages are not done. Mark the days as covered anyway? (Y/n) ")
+        answer = input(prompt).strip().lower()
+        record = answer in ("", "y", "yes")
     else:
-        log("Days NOT recorded as covered." + (" Run again to finish the remaining pages." if left else ""))
-    return 0
+        record = True
+    if record:
+        record_days_covered(state)
+    else:
+        log("Days NOT recorded as covered. Run again to finish, or later: "
+            "python run_search_and_save.py --mark-covered")
+    return 1 if interrupted else 0
 
 
 if __name__ == "__main__":
