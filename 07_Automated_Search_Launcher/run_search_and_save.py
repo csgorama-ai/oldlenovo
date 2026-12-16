@@ -109,10 +109,44 @@ def log(msg: str) -> None:
         pass
 
 
+# Physical key state (works even when Edge has focus). msvcrt alone only sees keys
+# typed into the console window — which is why S / E looked "dead" during soft block.
+_KEY_VK = {"s": 0x53, "e": 0x45, "q": 0x51, "r": 0x52, "d": 0x44}
+_keys_held: set[int] = set()
+
+
 def poll_key() -> str:
+    """Return a one-shot control key: s / e / q / r / d, or ''."""
     if msvcrt and msvcrt.kbhit():
-        return msvcrt.getwch().lower()
-    return ""
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):          # arrow / function key prefix — discard
+            if msvcrt.kbhit():
+                msvcrt.getwch()
+            return ""
+        ch = ch.lower()
+        return ch if ch in _KEY_VK else ""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        # Ignore while Ctrl / Alt / Win held (browser or system shortcuts)
+        if (user32.GetAsyncKeyState(0x11) & 0x8000) or (user32.GetAsyncKeyState(0x12) & 0x8000) or (
+            user32.GetAsyncKeyState(0x5B) & 0x8000
+        ) or (user32.GetAsyncKeyState(0x5C) & 0x8000):
+            _keys_held.clear()
+            return ""
+        pressed = ""
+        for ch, vk in _KEY_VK.items():
+            down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
+            was = vk in _keys_held
+            if down and not was and not pressed:
+                pressed = ch
+            if down:
+                _keys_held.add(vk)
+            else:
+                _keys_held.discard(vk)
+        return pressed
+    except Exception:
+        return ""
 
 
 def alert_beep(times: int = 1, gap: float = 0.35) -> None:
@@ -539,8 +573,9 @@ class Runner:
                     soft_reloads += 1
                     wait = 12 + soft_reloads * 8
                     log(f"   Google soft block (yeti / 'no documents') - auto-reload "
-                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s "
-                        f"[S] skip now  [E] empty  [Q] quit")
+                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s")
+                    log("       Keys work even while Edge is focused: "
+                        "[S] skip now  [E] accept empty  [Q] quit")
                     key = self._pause_interruptible(wait, allow_empty=True)
                     if key == "s":
                         return "skip", info
