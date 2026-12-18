@@ -69,9 +69,10 @@ TEST_CARDS = ("Program Director / Program Manager", "Project Director / Project 
               "Delivery Director / Delivery Manager", "Profile: Tamer Omar")
 MIN_PAGES_TO_JUDGE = 5      # any OTHER card Script 1 rates red is skipped only once 5+ saved pages back that up
 DELAY_MIN, DELAY_MAX = 8, 20                        # seconds between queries (random, to look human)
-SOFT_BLOCK_COOLDOWN = (25, 45)                      # longer pause after Google's fake "no results" yeti page
+SOFT_BLOCK_COOLDOWN = (15, 25)                      # pause after a soft block before the next query
 RESULT_TIMEOUT = 600                                # seconds to wait for a results page (CAPTCHA etc.)
-SOFT_BLOCK_AUTO_RELOADS = 3                         # auto-reloads, then skip to the next query
+SOFT_BLOCK_AUTO_RELOADS = 1                         # one short reload, then move on to the next query
+SOFT_BLOCK_RELOAD_WAIT = 5                          # seconds to wait before that one reload
 SAVE_WAIT = 30                                      # seconds to wait for SingleFile before asking you to click it
 SAVE_MANUAL_WAIT = 180                              # seconds to wait for your manual SingleFile click
 BATCH_SAVE_WAIT = 900                               # seconds to wait for "Save all tabs" to deliver every file
@@ -571,22 +572,17 @@ class Runner:
                 self.saw_soft_block = True
                 if soft_reloads < SOFT_BLOCK_AUTO_RELOADS:
                     soft_reloads += 1
-                    wait = 12 + soft_reloads * 8
-                    log(f"   Google soft block (yeti / 'no documents') - auto-reload "
-                        f"{soft_reloads}/{SOFT_BLOCK_AUTO_RELOADS} after {wait}s")
-                    log("       Keys work even while Edge is focused: "
-                        "[S] skip now  [E] accept empty  [Q] quit")
-                    key = self._pause_interruptible(wait, allow_empty=True)
+                    log(f"   Google soft block (yeti / 'no documents') - one quick reload "
+                        f"in {SOFT_BLOCK_RELOAD_WAIT}s, then move on if still blocked")
+                    key = self._pause_interruptible(SOFT_BLOCK_RELOAD_WAIT, allow_empty=True)
                     if key == "s":
                         return "skip", info
                     if key == "e":
                         return "empty", info
                     if key == "q":
                         return "quit", info
-                    if key == "r":
-                        soft_reloads = max(0, soft_reloads - 1)
                     self.driver.refresh()
-                    key = self._pause_interruptible(4, allow_empty=True)
+                    key = self._pause_interruptible(3, allow_empty=True)
                     if key == "s":
                         return "skip", info
                     if key == "e":
@@ -594,10 +590,8 @@ class Runner:
                     if key == "q":
                         return "quit", info
                     continue
-                # Retries exhausted: leave unfinished and move on (retried on a later run)
-                alert_beep(3)
-                log(f"   soft block still there after {SOFT_BLOCK_AUTO_RELOADS} reload(s) - "
-                    "skipping to the next query (will retry later)")
+                # Still blocked: leave unfinished and go to the next query (retried later)
+                log("   soft block still there - moving on to the next query (will retry later)")
                 return "skip", info
             elif kind in ("captcha", "consent") and shown != kind:
                 shown = kind
@@ -716,6 +710,12 @@ class Runner:
             else:
                 self.result[item.key] = status
                 log(f"   skipped ({status}) - it will be tried again on the next run")
+                if status == "skip" and len(self.driver.window_handles) > 1:
+                    try:
+                        self.driver.close()
+                        self.driver.switch_to.window(self.driver.window_handles[-1])
+                    except Exception:  # noqa: BLE001
+                        pass
             if n < len(todo):
                 lo, hi = SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
                 pause = random.uniform(lo, hi)
