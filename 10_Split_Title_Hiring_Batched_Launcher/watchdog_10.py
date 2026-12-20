@@ -6,6 +6,8 @@ Starts run_split_title_hiring_batched.py as a child process and keeps an eye on 
   silent for HANG_MINUTES, Script 10 is frozen: it is ended together with the automation Edge, and
   started again.
 - Script 10 crashed (or stopped after too many errors): started again.
+- Google block: Script 10 saves its tabs, closes Edge, rests and quits with exit code 5; it is started
+  again at once and carries on from the blocked query.
 - Finished, Q pressed, or stopped on purpose (auto-save off, blocked / offline too long): not restarted.
 A restarted Script 10 resumes from its run_state.json, so finished pages are not searched again.
 The start date is pinned (--today), so a restart after midnight searches the same days.
@@ -30,7 +32,8 @@ HANG_MINUTES = 15               # no new line in Script 10's log for this long -
 MAX_RESTARTS = 8
 RESTART_WAIT = (60, 120)
 CHECK_EVERY = 10                # seconds
-EXIT_FINISHED, EXIT_QUIT, EXIT_STOPPED = 0, 1, 3
+MAX_BLOCK_RESTARTS = 300        # quit-and-start-again after Google blocks (Script 10 limits this itself too)
+EXIT_FINISHED, EXIT_QUIT, EXIT_STOPPED, EXIT_RESTART = 0, 1, 3, 5
 
 
 def wlog(msg: str, day: str) -> None:
@@ -99,7 +102,7 @@ def main() -> int:
     keep_pc_awake()
     wlog(f"watching Script 10 (frozen = no log line for {HANG_MINUTES} min; up to {MAX_RESTARTS} restarts)", day)
 
-    restarts = 0
+    restarts = block_restarts = 0
     while True:
         proc = subprocess.Popen([sys.executable, str(SCRIPT), *args])
         try:
@@ -124,6 +127,13 @@ def main() -> int:
             if code == EXIT_STOPPED:
                 wlog("Script 10 stopped on purpose (see its log) - not restarting.", day)
                 return code
+            if code == EXIT_RESTART:
+                block_restarts += 1
+                if block_restarts > MAX_BLOCK_RESTARTS:
+                    wlog(f"{MAX_BLOCK_RESTARTS} restarts after Google blocks - giving up. What is saved stays.", day)
+                    return EXIT_STOPPED
+                wlog(f"Google block: starting Script 10 again from the blocked query (block restart {block_restarts})", day)
+                continue
             wlog(f"Script 10 ended unexpectedly (exit code {code}).", day)
         restarts += 1
         if restarts > MAX_RESTARTS:

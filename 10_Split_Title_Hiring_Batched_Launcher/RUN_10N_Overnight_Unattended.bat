@@ -10,7 +10,8 @@ echo   (without it nothing is saved; the run stops itself after two batches with
 echo.
 echo Batches of 8 tabs, 2-4 minute rest between batches, no beeps. By itself it handles:
 echo   "no results" pages (checks if Google is blocking or the search is really empty),
-echo   Google blocks (saves open tabs, restarts Edge, longer and longer breaks, stops after 3 hours),
+echo   Google blocks (saves open tabs, closes Edge, quits and starts again from that query;
+echo     longer and longer breaks; stops after 3 hours),
 echo   internet drops (waits), Edge crashes or hangs (restarts Edge), the Google consent page,
 echo   tabs that did not save (tried again at the end), and Script 7 / 9 still running (waits).
 echo A watchdog restarts the run if it crashes or freezes (no log line for 15 min); it resumes where it stopped.

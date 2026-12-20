@@ -25,8 +25,10 @@ What it does by itself (every mode):
   a Google block. If it works, the query is looked at once more: results -> kept; still nothing ->
   genuinely empty, and the run moves on.
 - Google block (soft block / CAPTCHA / page never loads): the open tabs are saved first, Edge is
-  closed and started fresh, 1-2 minute rest, the query is tried once more. 3 blocks in a row ->
-  10-15 min break, then 20-30, then 40-60. Blocked for 3 hours without a single result -> stop.
+  closed, 1-2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py,
+  used by every RUN_10 launcher) starts it again; it carries on from the blocked query. 3 blocks in
+  a row -> 10-15 min break, then 20-30, then 40-60 (counted in block_state.json across restarts).
+  A query blocked twice is left for the next run. Blocked for 3 hours without a result -> stop.
 - Internet down: waits for it to come back (up to 3 hours), then carries on.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
@@ -40,6 +42,7 @@ What it does by itself (every mode):
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import random
 import re
@@ -93,6 +96,27 @@ TERM_RE = re.compile(r'"[^"]+"|[^\s()]+')
 
 EXIT_STOPPED = 3                # stopped on purpose (auto-save off, blocked / offline too long): do not restart
 EXIT_CRASH = 4                  # crashed or too many errors: the watchdog may restart it
+EXIT_RESTART = 5                # Google block: tabs saved, Edge closed, rested - start again from this query
+BLOCK_FILE = HERE / "block_state.json"
+
+
+def load_block_state(window_key: str) -> dict:
+    """Block counters survive the quit-and-start-again after a Google block."""
+    fresh = {"window": window_key, "streak": 0, "long_breaks": 0, "blocked_since": None, "hits": {}}
+    try:
+        data = json.loads(BLOCK_FILE.read_text(encoding="utf-8"))
+        if data.get("window") == window_key:
+            return {**fresh, **data}
+    except (OSError, ValueError):
+        pass
+    return fresh
+
+
+def save_block_state(bs: dict) -> None:
+    try:
+        BLOCK_FILE.write_text(json.dumps(bs, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 STOP_RESTARTABLE: bool | None = None
 
 
@@ -313,20 +337,7 @@ class BatchedRunner(s7.Runner):
         """Close Edge completely and start a fresh session on the same profile (SingleFile and its
         auto-save setting are kept). The open tabs must be saved before this is called."""
         log = s7.log
-        log("   closing the browser ...")
-        try:
-            self.driver.execute_cdp_cmd("Browser.close", {})
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            self.driver.quit()
-        except Exception:  # noqa: BLE001
-            pass
-        if not self._wait_cdp_down(30):
-            log("   the browser did not close - ending the automation Edge processes")
-            kill_profile_edge()
-            self._wait_cdp_down(30)
-        time.sleep(3)
+        self.close_browser()
         for attempt in range(1, 4):
             try:
                 s7.start_edge()
@@ -342,6 +353,23 @@ class BatchedRunner(s7.Runner):
         self.saw_soft_block = False
         self.first_tab = True
         log("   fresh browser ready")
+
+    def close_browser(self) -> None:
+        log = s7.log
+        log("   closing the browser ...")
+        try:
+            self.driver.execute_cdp_cmd("Browser.close", {})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.driver.quit()
+        except Exception:  # noqa: BLE001
+            pass
+        if not self._wait_cdp_down(30):
+            log("   the browser did not close - ending the automation Edge processes")
+            kill_profile_edge()
+            self._wait_cdp_down(30)
+        time.sleep(3)
 
     @staticmethod
     def _wait_cdp_down(seconds: float) -> bool:
@@ -435,7 +463,10 @@ class BatchedRunner(s7.Runner):
 
     # ---- outcomes ------------------------------------------------------------------------------------------
     def google_answered(self) -> None:
-        self.streak, self.long_breaks, self.blocked_since = 0, 0, None
+        bs = self.bs
+        if bs["streak"] or bs["long_breaks"] or bs["blocked_since"]:
+            bs["streak"], bs["long_breaks"], bs["blocked_since"] = 0, 0, None
+            save_block_state(bs)
 
     def control_has_results(self, item) -> bool:
         s7.log("   'no results' - checking with a search that always has results ...")
@@ -456,25 +487,34 @@ class BatchedRunner(s7.Runner):
         return ok
 
     def on_block(self, item, why: str) -> None:
+        """Save the open tabs, close Edge, rest, then quit; the watchdog starts the script again and it
+        carries on from this query (finished pages are in run_state.json)."""
         log = s7.log
-        log(f"   Google block ({why}) - saving the open tabs, then restarting the browser")
-        self.streak += 1
-        if self.blocked_since is None:
-            self.blocked_since = time.time()
-        self.save_open_batch("before the browser restart")
-        if time.time() - self.blocked_since > GIVE_UP_BLOCKED:
+        bs = self.bs
+        bs["streak"] += 1
+        bs["blocked_since"] = bs["blocked_since"] or time.time()
+        bs["hits"][item.key] = bs["hits"].get(item.key, 0) + 1
+        save_block_state(bs)
+        log(f"   Google block ({why}) - saving the open tabs, then quitting and starting again from this query")
+        self.save_open_batch("before quitting")
+        if time.time() - bs["blocked_since"] > GIVE_UP_BLOCKED:
             log(f"!!! Google has been blocking for over {GIVE_UP_BLOCKED // 3600} hours - stopping")
+            BLOCK_FILE.unlink(missing_ok=True)
             raise StopRun
-        self.restart_browser()
-        if self.streak >= BLOCK_STREAK:
-            self.long_breaks += 1
-            f = min(2 ** (self.long_breaks - 1), 4)
+        if bs["hits"][item.key] >= 2:
+            log("   this query was blocked twice - it is left for the next run")
+        self.close_browser()
+        if bs["streak"] >= BLOCK_STREAK:
+            bs["long_breaks"] += 1
+            f = min(2 ** (bs["long_breaks"] - 1), 4)
+            streak, bs["streak"] = bs["streak"], 0
+            save_block_state(bs)
             self.rest_between_batches((BLOCK_REST[0] * f, BLOCK_REST[1] * f),
-                                      f"- {self.streak} blocks in a row (Google is pushing back)")
-            self.streak = 0
+                                      f"- {streak} blocks in a row (Google is pushing back)")
         else:
-            self.rest_between_batches(RESTART_REST, "after the browser restart")
-        self.retry_or_skip(item, "skip")
+            self.rest_between_batches(RESTART_REST, "before starting again")
+        log(">>> quitting now - the script starts again from this query")
+        raise SystemExit(EXIT_RESTART)
 
     def retry_or_skip(self, item, status: str) -> None:
         if item.key not in self.retried:
@@ -602,11 +642,14 @@ class BatchedRunner(s7.Runner):
         RUNNER = self
         log = s7.log
         self.first_tab, self.opened, self.batch_no, self.step = True, [], 1, 0
-        self.blocked, self.retried, self.save_retried = set(), set(), set()
-        self.streak, self.long_breaks, self.blocked_since = 0, 0, None
+        self.retried, self.save_retried = set(), set()
         self.errors, self.empty_batches = 0, 0
+        self.bs = load_block_state(self.state.window_key)
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
+        self.blocked = {i.card for i in todo if self.bs["hits"].get(i.key, 0) >= 2}
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
+        if self.bs["streak"] or self.bs["hits"]:
+            log(f"Started again after a Google block ({self.bs['streak']} block(s) in a row so far)")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
@@ -644,6 +687,7 @@ class BatchedRunner(s7.Runner):
                 break
         time.sleep(3)
         self.scan()
+        BLOCK_FILE.unlink(missing_ok=True)
 
 
 def auto_answer(prompt: str) -> str:
