@@ -86,6 +86,7 @@ python 02_Send_Emails_From_Google_HTML\send_emails_from_linkedin_post_html.py --
 - Verified workable: post body (including emails) is usually readable before the login wall matters.
 - All posts for a calendar day go into **one** file:  
   `data/scraped_posts/linkedin_posts_YYYY-MM-DD.txt` (not cumulative across days).
+- Skips posts already in an earlier day's scrape file (Scripts 7, 9 and 10 overlap and find the same posts again). `--force-rescrape` opens them anyway.
 - Marks the day in `linkedin_scrape_days`. Re-running the same day still Edge-opens any **new** no-email posts from remaining HTML; otherwise only sends more pending mail.
 - After Script 3’s HTML work (not `--send-only`), moves **processed** root `LinkedIn-Post*.html` files into `archive/LinkedIn-Post_HTML/`.
 - Same 10/cycle + 60s cooldown rules as Script 2.

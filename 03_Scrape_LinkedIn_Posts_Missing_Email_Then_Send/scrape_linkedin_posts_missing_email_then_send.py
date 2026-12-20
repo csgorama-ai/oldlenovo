@@ -78,6 +78,19 @@ def urls_already_in_day_file(out_path: Path) -> set[str]:
     return set(re.findall(r"(?m)^URL:\s*(\S+)", text))
 
 
+def post_key(url: str) -> str:
+    return url.split("?")[0].rstrip("/").lower()
+
+
+def urls_scraped_on_earlier_days(out_path: Path) -> set[str]:
+    """Post keys already in other days' scrape files (Scripts 7/9/10 find the same posts again)."""
+    keys: set[str] = set()
+    for p in out_path.parent.glob("linkedin_posts_*.txt"):
+        if p != out_path:
+            keys |= {post_key(u) for u in urls_already_in_day_file(p)}
+    return keys
+
+
 def scrape_posts_to_daily_file(
     posts: list[dict],
     out_path: Path,
@@ -284,6 +297,13 @@ def main() -> int:
         html_files_before = list_linkedin_post_html_files()
         posts = collect_no_email_posts(conn)
         append_scrape = False
+
+        if not force:
+            earlier = urls_scraped_on_earlier_days(out_path)
+            found = len(posts)
+            posts = [p for p in posts if post_key(p["url"]) not in earlier]
+            if found != len(posts):
+                print(f"Skipping {found - len(posts)} post(s) already scraped on an earlier day.")
 
         if day_already_done and not force:
             already_urls = urls_already_in_day_file(out_path)
