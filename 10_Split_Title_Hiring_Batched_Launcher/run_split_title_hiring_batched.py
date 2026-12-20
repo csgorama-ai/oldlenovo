@@ -24,11 +24,12 @@ What it does by itself (every mode):
 - "No results" page: a control search that always has results is run. If it is blocked too, it is
   a Google block. If it works, the query is looked at once more: results -> kept; still nothing ->
   genuinely empty, and the run moves on.
-- Google block (soft block / CAPTCHA / page never loads): the open tabs are saved first, Edge is
-  closed, 1-2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py,
-  used by every RUN_10 launcher) starts it again; it carries on from the blocked query. 3 blocks in
-  a row -> 10-15 min break, then 20-30, then 40-60 (counted in block_state.json across restarts).
-  A query blocked twice is left for the next run. Blocked for 3 hours without a result -> stop.
+- Google block (soft block / CAPTCHA / page never loads): the blocked query is DROPPED (not tried
+  again, also not on a later run of the same days). The open tabs are saved first, Edge is closed,
+  1-2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py, used by every
+  RUN_10 launcher) starts a new session that carries on with the NEXT query. 3 blocks in a row ->
+  10-15 min break, then 20-30, then 40-60 (counted in block_state.json across sessions).
+  Blocked for 3 hours without a result -> stop.
 - Internet down: waits for it to come back (up to 3 hours), then carries on.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
@@ -493,16 +494,16 @@ class BatchedRunner(s7.Runner):
         bs = self.bs
         bs["streak"] += 1
         bs["blocked_since"] = bs["blocked_since"] or time.time()
-        bs["hits"][item.key] = bs["hits"].get(item.key, 0) + 1
         save_block_state(bs)
-        log(f"   Google block ({why}) - saving the open tabs, then quitting and starting again from this query")
+        self.state.set(item.key, "blocked")
+        self.result[item.key] = "blocked"
+        log(f"   Google block ({why}) - this query is dropped (not tried again). "
+            "Saving the open tabs, then a new session carries on with the next query")
         self.save_open_batch("before quitting")
         if time.time() - bs["blocked_since"] > GIVE_UP_BLOCKED:
             log(f"!!! Google has been blocking for over {GIVE_UP_BLOCKED // 3600} hours - stopping")
             BLOCK_FILE.unlink(missing_ok=True)
             raise StopRun
-        if bs["hits"][item.key] >= 2:
-            log("   this query was blocked twice - it is left for the next run")
         self.close_browser()
         if bs["streak"] >= BLOCK_STREAK:
             bs["long_breaks"] += 1
@@ -513,7 +514,7 @@ class BatchedRunner(s7.Runner):
                                       f"- {streak} blocks in a row (Google is pushing back)")
         else:
             self.rest_between_batches(RESTART_REST, "before starting again")
-        log(">>> quitting now - the script starts again from this query")
+        log(">>> quitting now - a new session starts with the next query")
         raise SystemExit(EXIT_RESTART)
 
     def retry_or_skip(self, item, status: str) -> None:
@@ -551,7 +552,12 @@ class BatchedRunner(s7.Runner):
         self.step += 1
         tag = f"[{self.step}, {len(self.pending)} left]"
         if item.card in self.blocked:
-            log(f"{tag} {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
+            if self.state.done.get(item.key) is None and any(
+                    self.state.done.get(i.key) == "blocked" for i in self.items if i.card == item.card):
+                self.state.set(item.key, "blocked")
+                log(f"{tag} {item.card} page {item.page}: dropped (page {item.page - 1} was blocked)")
+            else:
+                log(f"{tag} {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
             return
         open_it, reason = self.should_open_later_page(item)
         if not open_it:
@@ -645,11 +651,12 @@ class BatchedRunner(s7.Runner):
         self.retried, self.save_retried = set(), set()
         self.errors, self.empty_batches = 0, 0
         self.bs = load_block_state(self.state.window_key)
-        todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
-        self.blocked = {i.card for i in todo if self.bs["hits"].get(i.key, 0) >= 2}
-        log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
-        if self.bs["streak"] or self.bs["hits"]:
-            log(f"Started again after a Google block ({self.bs['streak']} block(s) in a row so far)")
+        self.blocked = {i.card for i in self.items if self.state.done.get(i.key) == "blocked"}
+        todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty", "blocked")]
+        log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done or dropped in an earlier "
+            "session of this window")
+        if self.bs["streak"]:
+            log(f"New session after a Google block ({self.bs['streak']} block(s) in a row so far)")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
