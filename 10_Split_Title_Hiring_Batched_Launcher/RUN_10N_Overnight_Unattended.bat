@@ -8,7 +8,9 @@ echo BEFORE YOU LEAVE - in the automation Edge window:
 echo   right-click the SingleFile button ^> Auto-save ^> "Auto-save all tabs"
 echo   (without it nothing is saved; the run stops itself after the first batch)
 echo.
-echo No beeps. Batches of 8 tabs, 2-4 minute rest between batches, 10-15 minute break
+echo No beeps. Batches of 8 tabs, 2-4 minute rest between batches.
+echo On a Google block: open tabs are saved, Edge is closed and started fresh, then it carries on.
+echo 10-15 minute break
 echo if Google blocks 3 queries in a row. The PC is kept awake while it runs.
 echo At the end the days are marked covered by itself (not if it had to stop early).
 echo Do not type in other windows while it runs (S / E / R / D / Q are read from the whole keyboard).

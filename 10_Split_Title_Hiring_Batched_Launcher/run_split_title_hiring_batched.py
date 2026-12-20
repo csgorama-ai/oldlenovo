@@ -21,7 +21,9 @@ saves each tab as it loads; there are no beeps; CAPTCHA / save waits are short; 
 produces no files (auto-save off) the run stops; the end question is answered by itself
 (finished: mark the days covered; stopped early: do not).
 
-3 queries in a row that do not load (soft block / CAPTCHA) -> a 10-15 minute break.
+Google block (soft block / CAPTCHA / page never loads): the tabs already open are saved first, then
+Edge is closed and started fresh, 1-2 minute rest, and the blocked query is tried once more.
+3 blocks in a row -> a 10-15 minute break instead.
 The PC is kept awake while this script runs.
 """
 
@@ -53,6 +55,7 @@ BATCH_TABS = 8
 BATCH_GAP = (120, 240)          # seconds of rest between batches (random), so the pattern looks human
 BLOCK_STREAK = 3                # this many queries in a row not loading -> long break
 BLOCK_REST = (600, 900)
+RESTART_REST = (60, 120)        # rest after a block restarted the browser
 OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a CAPTCHA / for a batch's files
 OVERNIGHT = False
 
@@ -178,19 +181,66 @@ class BatchedRunner(s7.Runner):
                 s7.log(f"   {(end - time.time()) / 60:.1f} min left")
             time.sleep(1)
 
+    def save_open_batch(self, opened: list, batch_no: int, why: str = "") -> tuple[list, int]:
+        """Wait until every open results tab is saved (Save all tabs / auto-save). Returns (new opened, batch_no)."""
+        if not opened:
+            return opened, batch_no
+        s7.log(f"=== Batch {batch_no} complete{f' ({why})' if why else ''} ===")
+        self.wait_for_batch(opened)
+        self.stop_if_nothing_saved(opened)
+        return [], batch_no + 1
+
+    def restart_browser(self) -> None:
+        """Close Edge completely and start a fresh session on the same profile (SingleFile and its
+        auto-save setting are kept). The open tabs must be saved before this is called."""
+        log = s7.log
+        log("   closing the browser ...")
+        try:
+            self.driver.execute_cdp_cmd("Browser.close", {})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.driver.quit()
+        except Exception:  # noqa: BLE001
+            pass
+        for _ in range(60):
+            if not s7.cdp_up():
+                break
+            time.sleep(0.5)
+        else:
+            log("   the browser did not close - carrying on with the same browser")
+        time.sleep(3)
+        for attempt in range(1, 4):
+            try:
+                s7.start_edge()
+                self.driver = s7.attach()
+                break
+            except (SystemExit, Exception) as exc:  # noqa: BLE001
+                log(f"   Edge did not start again (attempt {attempt}/3): {exc}")
+                time.sleep(30)
+        else:
+            raise s7.BrowserGone()
+        self.close_old_tabs()
+        self.saw_soft_block = False
+        log("   fresh browser ready")
+
     def run(self) -> None:
         log = s7.log
         first_tab = True
         opened: list = []
         batch_no = 1
         blocked: set[str] = set()
+        retried: set[str] = set()
         streak = 0
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
-        for n, item in enumerate(todo, 1):
+        pending = list(todo)
+        while pending:
+            item = pending.pop(0)
+            n = len(todo) - len(pending)
             if item.card in blocked:
                 log(f"[{n}/{len(todo)}] {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
                 continue
@@ -227,28 +277,40 @@ class BatchedRunner(s7.Runner):
                     + " - later pages for this query will be skipped")
                 first_tab = self.drop_current_tab()
             else:
+                kind = s7.classify(info) if info else ""
+                google_block = kind in ("soft_block", "captcha") or status == "timeout"
+                first_tab = self.drop_current_tab()
+                if google_block:
+                    log(f"   Google block ({kind or status}) - saving the open tabs, then restarting the browser")
+                    opened, batch_no = self.save_open_batch(opened, batch_no, "before the browser restart")
+                    self.restart_browser()
+                    first_tab = True
+                    if streak >= BLOCK_STREAK:
+                        self.rest_between_batches(BLOCK_REST, f"- {streak} blocks in a row (Google is pushing back)")
+                        streak = 0
+                    else:
+                        self.rest_between_batches(RESTART_REST, "after the browser restart")
+                    if item.key not in retried:
+                        retried.add(item.key)
+                        log("   this query will be tried once more in the fresh browser")
+                        pending.insert(0, item)
+                        continue
                 self.result[item.key] = status
                 log(f"   skipped ({status}) - it will be tried again on the next run")
                 blocked.add(item.card)
-                first_tab = self.drop_current_tab()
+                if google_block:
+                    continue
 
             if len(opened) >= BATCH_TABS:
-                log(f"=== Batch {batch_no} complete ===")
-                self.wait_for_batch(opened)
-                self.stop_if_nothing_saved(opened)
+                opened, batch_no = self.save_open_batch(opened, batch_no)
                 self.close_batch_tabs()
-                log(f"   batch {batch_no} tabs closed")
-                opened, first_tab, batch_no = [], True, batch_no + 1
-                if n < len(todo):
+                log(f"   batch {batch_no - 1} tabs closed")
+                first_tab = True
+                if pending:
                     self.rest_between_batches()
                 continue
 
-            if streak >= BLOCK_STREAK and n < len(todo):
-                self.rest_between_batches(BLOCK_REST, f"- {streak} queries in a row did not load (Google is pushing back)")
-                streak = 0
-                continue
-
-            if n < len(todo):
+            if pending:
                 lo, hi = s7.SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
                 pause = random.uniform(lo, hi)
                 why = " (cooldown after soft block)" if self.saw_soft_block else ""
@@ -259,9 +321,7 @@ class BatchedRunner(s7.Runner):
                     if s7.poll_key() == "q":
                         raise KeyboardInterrupt
                     time.sleep(1)
-        if opened:
-            log(f"=== Batch {batch_no} (last) complete ===")
-            self.wait_for_batch(opened)
+        self.save_open_batch(opened, batch_no, "last")
         time.sleep(3)
         self.scan()
 
