@@ -1,0 +1,7 @@
+# Google login, cookies and browser data of the automation profile - never commit
+edge_profile/
+# pages SingleFile saved, and pages that were not used
+downloads/
+rejected/
+logs/
+run_state.json

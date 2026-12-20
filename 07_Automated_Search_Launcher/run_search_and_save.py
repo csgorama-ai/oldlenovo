@@ -833,7 +833,7 @@ def main() -> int:
     if not dates:
         log("Nothing new to search: every day in the last 5 days is already covered.")
         return 0
-    after, before_excl = dates[0], dates[-1] + timedelta(days=1)
+    after, before_excl = s1.google_date_bounds(dates)
     log(f"Days to search: {', '.join(d.strftime('%d %b') for d in dates)}  (after:{after} before:{before_excl})")
 
     def record_days_covered(state: State | None = None) -> None:

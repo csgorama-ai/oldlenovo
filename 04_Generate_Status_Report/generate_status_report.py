@@ -99,7 +99,7 @@ def _email_detail_rows(conn, where_sql: str, params: tuple) -> list[list]:
     for r in conn.execute(
         f"""
         SELECT id, status, source, email, title, post_url,
-               cycle_date, created_at, sent_at, error
+               sent_at, error
         FROM email_queue
         WHERE {where_sql}
         ORDER BY
@@ -127,8 +127,6 @@ def _email_detail_rows(conn, where_sql: str, params: tuple) -> list[list]:
                 esc(r["email"]),
                 esc(trunc(r["title"], 60)),
                 link,
-                esc(r["cycle_date"]),
-                esc(r["created_at"]),
                 esc(r["sent_at"] or ""),
                 esc(trunc(r["error"], 60)),
             ]
@@ -363,18 +361,18 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
 )}
 
 <h2>3. Today's pending emails</h2>
-<p class="sub">Queued on {esc(today_iso)} and still pending. Cap 100.
+<p class="sub">Cycle date {esc(today_iso)} — queued and still pending. Cap 100.
 {" Older pending still open: " + esc(older_pending) + " (see earlier reports)." if older_pending else ""}</p>
 {rows_to_table(
-    ["ID", "Status", "Source", "Email", "Title", "Link", "Cycle date", "Created", "Sent", "Error"],
+    ["ID", "Status", "Source", "Email", "Title", "Link", "Sent", "Error"],
     pending_rows,
     "No pending emails for today.",
 )}
 
 <h2>4. Today's email transactions</h2>
-<p class="sub">Sent / failed / skipped on {esc(today_iso)} only. Cap 100. Open older reports for prior days.</p>
+<p class="sub">Cycle date {esc(today_iso)} — sent, failed, or skipped. Cap 100. Open older reports for prior days.</p>
 {rows_to_table(
-    ["ID", "Status", "Source", "Email", "Title", "Link", "Cycle date", "Created", "Sent", "Error"],
+    ["ID", "Status", "Source", "Email", "Title", "Link", "Sent", "Error"],
     today_tx_rows,
     "No sent/failed/skipped transactions for today yet.",
 )}

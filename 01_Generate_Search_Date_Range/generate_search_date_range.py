@@ -43,8 +43,9 @@ OUT_PS1 = "Open-LinkedIn-Recruitment-Search.ps1"
 OUT_BAT = "Open-LinkedIn-Recruitment-Search.bat"
 OUT_HTML = "linkedin_recruitment_searches.html"
 
-# Shared hiring + CV/contact clauses (short on purpose — long OR lists invite Google soft blocks)
-_HIRING = '(hiring OR "looking for" OR opening OR openings)'
+# Shared hiring + CV/contact clauses (middle length: full lists triggered blocks;
+# hiring-only + send CV/resume was too tight and returned almost no posts).
+_HIRING = '(hiring OR "looking for" OR opening)'
 _CV = '("send CV" OR "send your CV" OR "send resume" OR "send your resume" OR "apply here")'
 
 ROLES = [
@@ -76,7 +77,7 @@ CUSTOM_QUERY_BODIES: dict[str, str] = {}
 # "Name" must be the name as it appears in the post title ("<Name>'s Post").
 PROFILE_CSV = SCRIPT_DIR / "profile_cards.csv"
 PROFILE_PERIOD = "w"          # Google time filter: "d" day, "w" week, "m" month
-_PROFILE_HIRING = '(hiring OR "looking for" OR opening OR openings)'
+_PROFILE_HIRING = '(hiring OR "looking for" OR opening)'
 
 
 def load_profile_cards(path: Path = PROFILE_CSV) -> dict[str, str]:
@@ -100,92 +101,64 @@ PROFILE_CARDS = load_profile_cards()
 ROLES.extend((card, "Profile search by name") for card in PROFILE_CARDS)
 
 # Role-specific title groups + shared hiring/CV clauses (dates appended by build_search_url).
+# Keep each title OR-list moderate (~5–6 terms): shorter lists missed too many posts.
 # No @ filter — Google handles punctuation inconsistently and can hide relevant posts.
 _TITLE_GROUPS = {
     "Program Director / Program Manager": (
-        '("Program Manager" OR "Senior Program Manager" OR "Program Director" OR '
-        '"IT Program Manager" OR "Technical Program Manager" OR '
-        '"Software Program Manager" OR "Technology Program Manager" OR '
-        '"Program Management Director")'
+        '("Program Manager" OR "Program Director" OR '
+        '"IT Program Manager" OR "Program Management Director")'
     ),
     "Project Director / Project Manager": (
         '("Project Manager" OR "Senior Project Manager" OR "Project Director" OR '
-        '"IT Project Manager" OR "Technical Project Manager" OR '
-        '"Software Project Manager" OR "Technology Project Manager" OR '
-        '"Project Management Director")'
+        '"IT Project Manager" OR "Project Management Director")'
     ),
     "Delivery Director / Delivery Manager": (
         '("Delivery Manager" OR "Senior Delivery Manager" OR "Delivery Director" OR '
-        '"Head of Delivery" OR "IT Delivery Manager" OR "Technology Delivery Manager" OR '
-        '"Software Delivery Manager" OR "Service Delivery Manager" OR '
-        '"Client Delivery Manager")'
+        '"Head of Delivery" OR "Service Delivery Manager")'
     ),
     "CTO / Technology Director": (
         '("Chief Technology Officer" OR CTO OR "Technology Director" OR '
-        '"Director of Technology" OR "VP Technology" OR "Vice President Technology" OR '
-        '"IT Director" OR "Director of IT" OR "Head of Technology" OR "Head of IT" OR '
-        '"Technology Head" OR "Chief Information Officer" OR CIO)'
+        '"IT Director" OR "Head of Technology" OR CIO)'
     ),
     "Engineering Director / VP Engineering": (
-        '("Engineering Director" OR "Director of Engineering" OR "VP Engineering" OR '
-        '"Vice President Engineering" OR "Head of Engineering" OR '
-        '"Software Engineering Director" OR "Director Software Development" OR '
-        '"Head of Software Development" OR "Application Development Director" OR '
-        '"Development Manager")'
+        '("Engineering Director" OR "Director of Engineering" OR '
+        '"VP Engineering" OR "Head of Engineering" OR "Director Software Development")'
     ),
     "Product Director / Product Management": (
         '("Product Director" OR "Director of Product" OR "VP Product" OR '
-        '"Vice President Product" OR "Chief Product Officer" OR CPO OR '
-        '"Head of Product" OR "Senior Product Manager" OR '
-        '"Product Management Director" OR "Technical Product Manager" OR '
-        '"SaaS Product Manager")'
+        '"Head of Product" OR "Chief Product Officer" OR CPO)'
     ),
     "Digital Transformation Director": (
-        '("Digital Transformation Director" OR "Director Digital Transformation" OR '
-        '"Head of Digital Transformation" OR "IT Transformation Director" OR '
-        '"Business Transformation Director" OR "Digital Strategy Director" OR '
-        '"Technology Transformation Manager" OR "Transformation Program Director")'
+        '("Digital Transformation Director" OR "Head of Digital Transformation" OR '
+        '"IT Transformation Director" OR "Transformation Director")'
     ),
     "COO / Business Operations Director": (
         '("Chief Operating Officer" OR COO OR "Operations Director" OR '
-        '"Director of Operations" OR "Business Operations Director" OR '
-        '"Head of Operations" OR "Technology Operations Director" OR '
-        '"VP Operations" OR "Vice President Operations")'
+        '"Director of Operations" OR "Head of Operations" OR "VP Operations")'
     ),
     "PMO Director / Portfolio Management": (
-        '("PMO Director" OR "Director of PMO" OR "Head of PMO" OR "PMO Manager" OR '
-        '"Portfolio Director" OR "Director of Portfolio Management" OR '
-        '"Program Portfolio Manager" OR "Portfolio Management")'
+        '("PMO Director" OR "Director of PMO" OR "Head of PMO" OR '
+        '"PMO Manager" OR "Portfolio Director")'
     ),
     "SaaS Director / SaaS Operations": (
         '("SaaS Director" OR "Director of SaaS" OR "Head of SaaS" OR '
-        '"SaaS Operations Director" OR "SaaS Operations Manager" OR '
-        '"Software as a Service" OR "SaaS Business Head" OR "SaaS Product Director")'
+        '"SaaS Operations Manager")'
     ),
     "Strategy & Transformation Director": (
         '("Strategy Director" OR "Director of Strategy" OR '
-        '"Business Transformation Director" OR "Strategic Transformation Director" OR '
-        '"Head of Business Transformation" OR "Technology Strategy Director" OR '
-        '"Strategy and Transformation" OR "Transformation Director")'
+        '"Transformation Director" OR "Strategy and Transformation")'
     ),
     "GCC / India Leadership": (
-        '("GCC Head" OR "Head of GCC" OR "GCC Leader" OR "GCC Director" OR '
-        '"Global Capability Center" OR "Global Capability Centre" OR "India Head" OR '
-        '"Head of India" OR "Country Head India" OR "India Country Manager" OR '
-        '"India Managing Director" OR "Head of India Operations")'
+        '("GCC Head" OR "Head of GCC" OR "GCC Director" OR '
+        '"Global Capability Centre" OR "India Head" OR "Head of India")'
     ),
     "AI / GenAI Program Leadership": (
-        '("AI Program Manager" OR "AI Program Director" OR "AI Transformation" OR '
-        '"Head of AI" OR "Director of AI" OR "AI Director" OR "GenAI Lead" OR '
-        '"GenAI Program Manager" OR "Generative AI Program" OR "AI Delivery Manager" OR '
-        '"AI Product Manager" OR "AI Strategy Director" OR "AI Practice Head")'
+        '("AI Program Manager" OR "AI Program Director" OR "AI Director" OR '
+        '"Head of AI" OR "GenAI Lead" OR "GenAI Program Manager")'
     ),
     "Telecom OSS/BSS & Billing": (
-        '("OSS/BSS" OR "BSS Program Manager" OR "OSS Program Manager" OR '
-        '"Telecom Program Manager" OR "Telecom Delivery Manager" OR '
-        '"Telecom Project Manager" OR "Telecom Transformation" OR '
-        '"Billing Program Manager" OR "Billing Transformation" OR '
-        '"Revenue Management" OR "Telecom Delivery Director")'
+        '("OSS/BSS" OR "Telecom Program Manager" OR "Telecom Project Manager" OR '
+        '"Billing Program Manager" OR "Telecom Delivery Manager")'
     ),
 }
 
@@ -207,6 +180,19 @@ _PROFILE_CLAUSE_OVERRIDES = {
 def profile_query(person: str) -> str:
     clause = _PROFILE_CLAUSE_OVERRIDES.get(person, _PROFILE_HIRING)
     return f'site:linkedin.com/posts "{person}" {clause}'
+
+
+def google_date_bounds(dates: list[date]) -> tuple[date, date]:
+    """Google after: and before: are both exclusive.
+
+    To search calendar days [first .. last] inclusive:
+      after  = first - 1 day
+      before = last + 1 day
+    Example: yesterday only, today=19 Dec -> after:17 Dec before:19 Dec.
+    after:18 before:19 would be an empty range (zero days).
+    """
+    first, last = dates[0], dates[-1]
+    return first - timedelta(days=1), last + timedelta(days=1)
 
 
 def build_search_url(role_name: str, after: str, before: str) -> str:
@@ -470,10 +456,8 @@ def dates_from_last_run(conn) -> tuple[list[date], date, date] | None:
             cur += timedelta(days=1)
     if not date_list:
         return None
-    # Google's after: INCLUDES its date, before: EXCLUDES it. Recompute from the covered
-    # days (older DB rows stored after = first day - 1, which re-searched one extra day).
-    after = date_list[0]
-    before_exclusive = date_list[-1] + timedelta(days=1)
+    # Recompute from the covered days: Google after: and before: are both exclusive.
+    after, before_exclusive = google_date_bounds(date_list)
     return date_list, after, before_exclusive
 
 
@@ -529,8 +513,7 @@ def main() -> int:
         dates = uncovered
         first = dates[0]
         last = dates[-1]
-        after = first  # Google after: is inclusive
-        before_exclusive = last + timedelta(days=1)  # before: is exclusive
+        after, before_exclusive = google_date_bounds(dates)
         print(
             "Will generate for NEW uncovered dates: "
             + ", ".join(d.strftime("%d %b %Y") for d in dates)
@@ -554,8 +537,7 @@ def main() -> int:
         else:
             dates = list(window)
             first, last = dates[0], dates[-1]
-            after = first  # Google after: is inclusive
-            before_exclusive = last + timedelta(days=1)  # before: is exclusive
+            after, before_exclusive = google_date_bounds(dates)
             print(
                 "No prior run in DB — using full window: "
                 + ", ".join(d.strftime("%d %b %Y") for d in dates)
