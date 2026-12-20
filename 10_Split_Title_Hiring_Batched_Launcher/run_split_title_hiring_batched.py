@@ -115,17 +115,36 @@ class BatchedRunner(s7.Runner):
         except Exception:  # noqa: BLE001
             pass
 
+    def drop_current_tab(self) -> bool:
+        """Close the current (blocked / empty) tab so 'Save all tabs' does not save it.
+        The last tab cannot be closed without closing the window, so it is blanked instead.
+        Returns True when the remaining tab is blank and can be reused."""
+        d = self.driver
+        try:
+            if len(d.window_handles) > 1:
+                d.close()
+                d.switch_to.window(d.window_handles[-1])
+                return False
+            d.get("about:blank")
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def run(self) -> None:
         log = s7.log
         first_tab = True
         opened: list = []
         batch_no = 1
+        blocked: set[str] = set()
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
         for n, item in enumerate(todo, 1):
+            if item.card in blocked:
+                log(f"[{n}/{len(todo)}] {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
+                continue
             open_it, reason = self.should_open_later_page(item)
             if not open_it:
                 log(f"[{n}/{len(todo)}] {item.card} page {item.page}: skipped ({reason})")
@@ -156,15 +175,12 @@ class BatchedRunner(s7.Runner):
                 log("   Accepted as genuinely empty"
                     + ("" if item.page == 1 else f" (page {item.page})")
                     + " - later pages for this query will be skipped")
+                first_tab = self.drop_current_tab()
             else:
                 self.result[item.key] = status
                 log(f"   skipped ({status}) - it will be tried again on the next run")
-                if status == "skip" and len(self.driver.window_handles) > 1:
-                    try:
-                        self.driver.close()
-                        self.driver.switch_to.window(self.driver.window_handles[-1])
-                    except Exception:  # noqa: BLE001
-                        pass
+                blocked.add(item.card)
+                first_tab = self.drop_current_tab()
 
             if len(opened) >= BATCH_TABS:
                 log(f"=== Batch {batch_no} complete ===")
