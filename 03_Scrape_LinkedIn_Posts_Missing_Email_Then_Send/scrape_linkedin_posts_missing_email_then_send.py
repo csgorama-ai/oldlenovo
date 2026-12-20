@@ -45,6 +45,12 @@ from shared.common import (  # noqa: E402
 
 SOURCE = "linkedin_scrape"
 WAIT_SECONDS = 2.0
+RESTART_EVERY = 40          # fresh Edge every N posts, so memory does not build up
+SCRAPE_ERROR = "[SCRAPE ERROR]"
+BROWSER_LOST = ("tab crashed", "invalid session id", "session deleted", "not connected to devtools",
+                "disconnected", "no such window", "not reachable", "target window already closed",
+                "out of memory")
+CRASH_PAGE = ("This page is having a problem", "Error code: Out of Memory")
 
 
 def collect_no_email_posts(conn) -> list[dict]:
@@ -72,10 +78,36 @@ def collect_no_email_posts(conn) -> list[dict]:
 
 
 def urls_already_in_day_file(out_path: Path) -> set[str]:
+    """URLs scraped in this day file; posts whose scrape failed are left out so they are tried again."""
     if not out_path.exists():
         return set()
     text = out_path.read_text(encoding="utf-8", errors="ignore")
-    return set(re.findall(r"(?m)^URL:\s*(\S+)", text))
+    urls: set[str] = set()
+    for block in text.split("=" * 80):
+        m = re.search(r"(?m)^URL:\s*(\S+)", block)
+        if m and f"\n{SCRAPE_ERROR}" not in block:
+            urls.add(m.group(1))
+    return urls
+
+
+def failed_posts_in_scrape_files(out_path: Path) -> list[dict]:
+    """Posts whose scrape failed (e.g. Edge crashed) and that were never scraped since.
+    Their HTML page may already be archived, so they are taken from the scrape files."""
+    failed: dict[str, dict] = {}
+    done: set[str] = set()
+    for p in sorted(out_path.parent.glob("linkedin_posts_*.txt")):
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for block in text.split("=" * 80):
+            fields = dict(re.findall(r"(?m)^(URL|TITLE|SOURCE_HTML):[ \t]*(.*)$", block))
+            url = fields.get("URL", "").strip()
+            if not url:
+                continue
+            if f"\n{SCRAPE_ERROR}" in block:
+                failed[post_key(url)] = {"url": url, "title": fields.get("TITLE", "").strip(),
+                                         "snippet": "", "source_file": fields.get("SOURCE_HTML", "").strip()}
+            else:
+                done.add(post_key(url))
+    return [post for key, post in failed.items() if key not in done]
 
 
 def post_key(url: str) -> str:
@@ -89,6 +121,17 @@ def urls_scraped_on_earlier_days(out_path: Path) -> set[str]:
         if p != out_path:
             keys |= {post_key(u) for u in urls_already_in_day_file(p)}
     return keys
+
+
+def short_error(exc: Exception) -> str:
+    """First line of the error, without the driver's stack dump."""
+    msg = getattr(exc, "msg", None) or str(exc) or type(exc).__name__
+    return f"{type(exc).__name__}: {msg.strip().splitlines()[0] if msg.strip() else ''}"
+
+
+def browser_lost(exc: Exception) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(m in text for m in BROWSER_LOST)
 
 
 def scrape_posts_to_daily_file(
@@ -124,25 +167,59 @@ def scrape_posts_to_daily_file(
     extracted: list[dict] = []
     opened = 0
 
+    def start_edge():
+        d = webdriver.Edge(options=options)
+        d.set_page_load_timeout(10)
+        return d
+
+    def restart_edge(d):
+        try:
+            d.quit()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(3)
+        return start_edge()
+
+    def read_post(d, url: str) -> str:
+        try:
+            d.get(url)
+        except Exception as exc:  # noqa: BLE001
+            if browser_lost(exc):
+                raise
+            print(f"    navigation warning: {short_error(exc)}")
+        time.sleep(WAIT_SECONDS)
+        text = d.find_element("tag name", "body").text
+        if any(m in text for m in CRASH_PAGE):
+            raise RuntimeError("tab crashed (Edge error page: out of memory)")
+        return text
+
     print(f"Launching Edge InPrivate for {len(posts)} post(s)...")
-    driver = webdriver.Edge(options=options)
+    driver = start_edge()
+    since_start = 0
     try:
-        driver.set_page_load_timeout(10)
         for i, post in enumerate(posts, start=1):
             url = post["url"]
             print(f"  [{i}/{len(posts)}] {url}")
+            if since_start >= RESTART_EVERY:
+                print(f"    (fresh Edge after {RESTART_EVERY} posts, to keep memory low)")
+                driver, since_start = restart_edge(driver), 0
             body_text = ""
-            try:
+            for attempt in (1, 2):
                 try:
-                    driver.get(url)
+                    body_text = read_post(driver, url)
+                    opened += 1
+                    since_start += 1
+                    break
                 except Exception as exc:  # noqa: BLE001
-                    print(f"    navigation warning: {type(exc).__name__}: {exc}")
-                time.sleep(WAIT_SECONDS)
-                body_text = driver.find_element("tag name", "body").text
-                opened += 1
-            except Exception as exc:  # noqa: BLE001
-                body_text = f"[SCRAPE ERROR] {exc}"
-                print(f"    scrape failed: {exc}")
+                    lost = browser_lost(exc)
+                    if lost:
+                        print(f"    Edge crashed ({short_error(exc)}) - starting a fresh Edge")
+                        driver, since_start = restart_edge(driver), 0
+                        if attempt == 1:
+                            continue
+                    body_text = f"{SCRAPE_ERROR} {short_error(exc)}"
+                    print(f"    scrape failed (tried again on the next run): {short_error(exc)}")
+                    break
 
             block = (
                 f"{'=' * 80}\n"
@@ -169,7 +246,10 @@ def scrape_posts_to_daily_file(
                 }
             )
     finally:
-        driver.quit()
+        try:
+            driver.quit()
+        except Exception:  # noqa: BLE001
+            pass
 
     return opened, extracted
 
@@ -296,6 +376,11 @@ def main() -> int:
 
         html_files_before = list_linkedin_post_html_files()
         posts = collect_no_email_posts(conn)
+        have = {post_key(p["url"]) for p in posts}
+        retry = [p for p in failed_posts_in_scrape_files(out_path) if post_key(p["url"]) not in have]
+        if retry:
+            print(f"Trying again {len(retry)} post(s) whose scrape failed earlier.")
+            posts += retry
         append_scrape = False
 
         if not force:
