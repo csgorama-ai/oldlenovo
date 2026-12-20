@@ -8,7 +8,7 @@ Each query has ONE job title and ONE hiring word; the CV clause stays as in Scri
 
 That is ~3x the tabs of Script 9, so they are not all opened at once: after every 8 result tabs
 (--batch N) it beeps, you click SingleFile > "Save all tabs", the files are picked up, those tabs
-are closed and the next 8 are opened.
+are closed, it rests a random 2-4 minutes (BATCH_GAP), and then the next 8 are opened.
 
 Script 7's file is loaded unchanged; only its plan builder and its tab loop are replaced here.
 Same Edge profile, same SingleFile downloads folder, saved pages go to the project root for
@@ -42,6 +42,7 @@ s7.LOG_DIR = HERE / "logs"
 s7.REJECTED = HERE / "rejected"
 
 BATCH_TABS = 8
+BATCH_GAP = (120, 240)          # seconds of rest between batches (random), so the pattern looks human
 
 TERM_RE = re.compile(r'"[^"]+"|[^\s()]+')
 
@@ -96,6 +97,21 @@ def build_plan(s1, conn, after: date, before_excl: date, pages: int, include_red
     return items, notes
 
 
+def console_key() -> str:
+    try:
+        import msvcrt
+    except ImportError:
+        return ""
+    if not msvcrt.kbhit():
+        return ""
+    ch = msvcrt.getwch()
+    if ch in ("\x00", "\xe0"):
+        if msvcrt.kbhit():
+            msvcrt.getwch()
+        return ""
+    return ch.lower()
+
+
 class BatchedRunner(s7.Runner):
     """Script 7's tab loop, but saves and closes the tabs after every BATCH_TABS result pages."""
 
@@ -129,6 +145,26 @@ class BatchedRunner(s7.Runner):
             return True
         except Exception:  # noqa: BLE001
             return False
+
+    def rest_between_batches(self) -> None:
+        """Random 2-4 minute break. Late files are still picked up. [G] go now, [Q] quit -
+        typed in this console window only, so typing elsewhere during the break is safe."""
+        gap = random.uniform(*BATCH_GAP)
+        s7.log(f"   resting {gap / 60:.1f} min before the next batch   "
+               "(in this window: [G] go now   [Q] quit)")
+        end, last = time.time() + gap, time.time()
+        while time.time() < end:
+            self.scan()
+            key = console_key()
+            if key == "q":
+                raise KeyboardInterrupt
+            if key == "g":
+                s7.log("   rest cut short - opening the next batch")
+                return
+            if time.time() - last >= 60:
+                last = time.time()
+                s7.log(f"   {(end - time.time()) / 60:.1f} min left")
+            time.sleep(1)
 
     def run(self) -> None:
         log = s7.log
@@ -186,8 +222,10 @@ class BatchedRunner(s7.Runner):
                 log(f"=== Batch {batch_no} complete ===")
                 self.wait_for_batch(opened)
                 self.close_batch_tabs()
-                log(f"   batch {batch_no} tabs closed - opening the next batch")
+                log(f"   batch {batch_no} tabs closed")
                 opened, first_tab, batch_no = [], True, batch_no + 1
+                if n < len(todo):
+                    self.rest_between_batches()
                 continue
 
             if n < len(todo):
