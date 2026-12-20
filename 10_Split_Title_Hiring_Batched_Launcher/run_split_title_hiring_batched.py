@@ -18,7 +18,9 @@ Same keys and flags as Script 7, plus --batch N. --only "AI Program Manager" run
 
 --overnight (RUN_10N): nobody at the PC. SingleFile auto-save (right-click > Auto-save > all tabs)
 saves each tab as it loads; no beeps; short CAPTCHA / save waits; the end question is answered by
-itself (finished: mark the days covered; stopped early: do not).
+itself (finished: mark the days covered; stopped early: do not). Slower, more irregular pacing
+(the whole night is available): 20-45 s between queries, 6 tabs per batch, 4-7 min between batches,
+a 10-20 min break after every 8 batches, 3-5 min rest after a block.
 
 What it does by itself (every mode):
 - "No results" page: a control search that always has results is run. If it is blocked too, it is
@@ -79,6 +81,15 @@ OFFLINE_GIVE_UP = 3 * 3600      # internet down this long -> stop
 MAX_ERRORS_IN_A_ROW = 6         # unexpected errors in a row -> stop
 OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a CAPTCHA / for a batch's files
 OVERNIGHT = False
+# --overnight pacing: the whole night is available, so Google sees a slower, more irregular pattern
+OVERNIGHT_BATCH_TABS = 6        # unless --batch N is given
+OVERNIGHT_QUERY_GAP = (20, 45)  # seconds between queries (attended: Script 7's 8-20 s)
+OVERNIGHT_BATCH_GAP = (240, 420)        # 4-7 min between batches
+OVERNIGHT_LONG_BREAK_EVERY = 8          # after every 8th batch ...
+OVERNIGHT_LONG_BREAK = (600, 1200)      # ... a 10-20 min break
+OVERNIGHT_SOFT_BLOCK_COOLDOWN = (60, 120)
+OVERNIGHT_RESTART_REST = (180, 300)     # 3-5 min after a block, before the new session
+BATCH_SET = False               # --batch N given
 
 OTHER_RUN_SCRIPTS = ("run_search_and_save.py", "run_split_title_search.py", "run_split_title_hiring_batched.py")
 NET_ERROR_MARKERS = ("can't reach this page", "can\u2019t reach this page", "no internet", "err_internet_disconnected",
@@ -631,7 +642,11 @@ class BatchedRunner(s7.Runner):
             if all_failed:
                 self.restart_browser()
             if self.pending:
-                self.rest_between_batches()
+                done = self.batch_no - 1
+                if OVERNIGHT and done % OVERNIGHT_LONG_BREAK_EVERY == 0:
+                    self.rest_between_batches(OVERNIGHT_LONG_BREAK, f"- a longer break after {done} batches")
+                else:
+                    self.rest_between_batches(BATCH_GAP)
             return
         if self.pending:
             self.pause_between_queries()
@@ -713,7 +728,7 @@ def keep_pc_awake() -> None:
 
 
 def take_overnight_arg() -> None:
-    global OVERNIGHT
+    global OVERNIGHT, BATCH_TABS, BATCH_GAP, RESTART_REST
     if "--overnight" in sys.argv:
         sys.argv.remove("--overnight")
         OVERNIGHT = True
@@ -721,7 +736,16 @@ def take_overnight_arg() -> None:
         s7.RESULT_TIMEOUT = OVERNIGHT_WAIT
         s7.BATCH_SAVE_WAIT = OVERNIGHT_WAIT
         s7.input = auto_answer
+        if not BATCH_SET:
+            BATCH_TABS = OVERNIGHT_BATCH_TABS
+        BATCH_GAP, RESTART_REST = OVERNIGHT_BATCH_GAP, OVERNIGHT_RESTART_REST
+        s7.DELAY_MIN, s7.DELAY_MAX = OVERNIGHT_QUERY_GAP
+        s7.SOFT_BLOCK_COOLDOWN = OVERNIGHT_SOFT_BLOCK_COOLDOWN
         s7.log("OVERNIGHT mode: no beeps, SingleFile auto-save must be ON, the end question is answered by itself.")
+        s7.log(f"Overnight pacing: {OVERNIGHT_QUERY_GAP[0]}-{OVERNIGHT_QUERY_GAP[1]} s between queries, "
+               f"{BATCH_TABS} tabs per batch, {BATCH_GAP[0] // 60}-{BATCH_GAP[1] // 60} min between batches, "
+               f"{OVERNIGHT_LONG_BREAK[0] // 60}-{OVERNIGHT_LONG_BREAK[1] // 60} min break after every "
+               f"{OVERNIGHT_LONG_BREAK_EVERY} batches.")
 
 
 def take_today_arg() -> None:
@@ -741,15 +765,15 @@ def take_today_arg() -> None:
 
 
 def take_batch_arg() -> None:
-    global BATCH_TABS
+    global BATCH_TABS, BATCH_SET
     args = sys.argv[1:]
     for i, a in enumerate(args):
         if a == "--batch" and i + 1 < len(args):
-            BATCH_TABS = max(1, int(args[i + 1]))
+            BATCH_TABS, BATCH_SET = max(1, int(args[i + 1])), True
             del sys.argv[i + 1:i + 3]
             return
         if a.startswith("--batch="):
-            BATCH_TABS = max(1, int(a.split("=", 1)[1]))
+            BATCH_TABS, BATCH_SET = max(1, int(a.split("=", 1)[1])), True
             del sys.argv[i + 1]
             return
 

@@ -8,7 +8,8 @@ echo BEFORE YOU LEAVE - in the automation Edge window:
 echo   right-click the SingleFile button ^> Auto-save ^> "Auto-save all tabs"
 echo   (without it nothing is saved; the run stops itself after two batches with no file)
 echo.
-echo Batches of 8 tabs, 2-4 minute rest between batches, no beeps. By itself it handles:
+echo Slow overnight pacing: 20-45 s between queries, batches of 6 tabs, 4-7 min between batches,
+echo a 10-20 min break after every 8 batches, no beeps. Takes about 5.5-6.5 hours. By itself it handles:
 echo   "no results" pages (checks if Google is blocking or the search is really empty),
 echo   Google blocks (drops that query, saves open tabs, closes Edge, new session with the next query;
 echo     longer and longer breaks; stops after 3 hours),

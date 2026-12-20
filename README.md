@@ -166,6 +166,17 @@ Useful flags (all three): `--dry-run`, `--only "AI Program Manager"`, `--no-reco
 
 ### Script 10 — overnight, unattended (`RUN_10N_Overnight_Unattended.bat`)
 
+Pacing is slower and more irregular than an attended run, because the whole night is available:
+
+| | Attended (`RUN_10B`) | Overnight (`RUN_10N`) |
+| --- | --- | --- |
+| Between queries | 8–20 s | 20–45 s |
+| Tabs per batch | 8 | 6 |
+| Between batches | 2–4 min | 4–7 min, plus a 10–20 min break after every 8 batches |
+| After a Google block | 1–2 min, then a new session | 3–5 min, then a new session |
+
+An overnight Script 10 run takes roughly 5½–6½ hours (about 124 queries, 160–200 pages). Started at 9 pm, it normally finishes around 3 am.
+
 Before you leave it: in the automation Edge, right-click the SingleFile button > **Auto-save** > all tabs. If auto-save is off, two batches in a row bring no files and the run stops.
 
 What it handles by itself:
