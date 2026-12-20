@@ -6,15 +6,16 @@ echo.
 echo === Script 10N: split title AND hiring word, all cards, NOBODY AT THE PC ===
 echo BEFORE YOU LEAVE - in the automation Edge window:
 echo   right-click the SingleFile button ^> Auto-save ^> "Auto-save all tabs"
-echo   (without it nothing is saved; the run stops itself after the first batch)
+echo   (without it nothing is saved; the run stops itself after two batches with no file)
 echo.
-echo No beeps. Batches of 8 tabs, 2-4 minute rest between batches.
-echo On a Google block: open tabs are saved, Edge is closed and started fresh, then it carries on.
-echo 10-15 minute break
-echo if Google blocks 3 queries in a row. The PC is kept awake while it runs.
-echo At the end the days are marked covered by itself (not if it had to stop early).
+echo Batches of 8 tabs, 2-4 minute rest between batches, no beeps. By itself it handles:
+echo   "no results" pages (checks if Google is blocking or the search is really empty),
+echo   Google blocks (saves open tabs, restarts Edge, longer and longer breaks, stops after 3 hours),
+echo   internet drops (waits), Edge crashes or hangs (restarts Edge), the Google consent page,
+echo   tabs that did not save (tried again at the end), and Script 7 / 9 still running (waits).
+echo The PC is kept awake. At the end the days are marked covered by itself (not if it stopped early).
 echo Do not type in other windows while it runs (S / E / R / D / Q are read from the whole keyboard).
-echo In the morning: run Script 2, then Script 3.
+echo In the morning: look at logs\run_YYYY-MM-DD.log, then run Script 2, then Script 3.
 echo.
 python "%~dp0run_split_title_hiring_batched.py" --overnight %*
 set ERR=%ERRORLEVEL%

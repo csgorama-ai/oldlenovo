@@ -17,26 +17,40 @@ Scripts 2 and 3. Run state and logs are kept in this folder.
 Same keys and flags as Script 7, plus --batch N. --only "AI Program Manager" runs a single title.
 
 --overnight (RUN_10N): nobody at the PC. SingleFile auto-save (right-click > Auto-save > all tabs)
-saves each tab as it loads; there are no beeps; CAPTCHA / save waits are short; if a whole batch
-produces no files (auto-save off) the run stops; the end question is answered by itself
-(finished: mark the days covered; stopped early: do not).
+saves each tab as it loads; no beeps; short CAPTCHA / save waits; the end question is answered by
+itself (finished: mark the days covered; stopped early: do not).
 
-Google block (soft block / CAPTCHA / page never loads): the tabs already open are saved first, then
-Edge is closed and started fresh, 1-2 minute rest, and the blocked query is tried once more.
-3 blocks in a row -> a 10-15 minute break instead.
-The PC is kept awake while this script runs.
+What it does by itself (every mode):
+- "No results" page: a control search that always has results is run. If it is blocked too, it is
+  a Google block. If it works, the query is looked at once more: results -> kept; still nothing ->
+  genuinely empty, and the run moves on.
+- Google block (soft block / CAPTCHA / page never loads): the open tabs are saved first, Edge is
+  closed and started fresh, 1-2 minute rest, the query is tried once more. 3 blocks in a row ->
+  10-15 min break, then 20-30, then 40-60. Blocked for 3 hours without a single result -> stop.
+- Internet down: waits for it to come back (up to 3 hours), then carries on.
+- Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
+  needed); the query is tried again. Many errors in a row -> stop.
+- Google consent page: dismissed automatically.
+- Overnight: tabs that were not saved are tried once more at the end; a whole batch with no file
+  -> Edge is restarted; two such batches in a row -> auto-save is off -> stop.
+- Script 7 / 9 / another Script 10 still running: waits until it has finished.
+- The PC is kept awake while this script runs.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import random
 import re
+import socket
+import subprocess
 import sys
 import time
+import traceback
 from datetime import date
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -53,13 +67,32 @@ s7.REJECTED = HERE / "rejected"
 
 BATCH_TABS = 8
 BATCH_GAP = (120, 240)          # seconds of rest between batches (random), so the pattern looks human
-BLOCK_STREAK = 3                # this many queries in a row not loading -> long break
-BLOCK_REST = (600, 900)
+BLOCK_STREAK = 3                # this many blocks in a row -> long break
+BLOCK_REST = (600, 900)         # first long break; doubles each time (max x4) while Google keeps blocking
 RESTART_REST = (60, 120)        # rest after a block restarted the browser
+GIVE_UP_BLOCKED = 3 * 3600      # blocked this long without a single result -> stop
+OFFLINE_GIVE_UP = 3 * 3600      # internet down this long -> stop
+MAX_ERRORS_IN_A_ROW = 6         # unexpected errors in a row -> stop
 OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a CAPTCHA / for a batch's files
 OVERNIGHT = False
 
+OTHER_RUN_SCRIPTS = ("run_search_and_save.py", "run_split_title_search.py", "run_split_title_hiring_batched.py")
+NET_ERROR_MARKERS = ("can't reach this page", "can\u2019t reach this page", "no internet", "err_internet_disconnected",
+                     "err_name_not_resolved", "err_connection", "dns_probe", "err_network_changed",
+                     "err_timed_out", "err_address_unreachable")
+CONSENT_JS = """
+for (const b of document.querySelectorAll('button, input[type=submit], div[role=button]')) {
+  const t = (b.innerText || b.value || '').trim().toLowerCase();
+  if (/^(reject all|accept all|i agree|agree)$/.test(t)) { b.click(); return t; }
+}
+return '';
+"""
+
 TERM_RE = re.compile(r'"[^"]+"|[^\s()]+')
+
+
+class StopRun(KeyboardInterrupt):
+    """Stop cleanly: Script 7's main() treats it like Q (what is saved stays, days are not marked)."""
 
 
 def split_terms(group: str) -> list[str]:
@@ -112,6 +145,9 @@ def build_plan(s1, conn, after: date, before_excl: date, pages: int, include_red
     return items, notes
 
 
+# =====================================================================================
+# helpers
+# =====================================================================================
 def console_key() -> str:
     try:
         import msvcrt
@@ -127,8 +163,110 @@ def console_key() -> str:
     return ch.lower()
 
 
+def internet_ok() -> bool:
+    for host in ("www.google.com", "1.1.1.1"):
+        try:
+            with socket.create_connection((host, 443), timeout=5):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def is_net_error(info: dict) -> bool:
+    url, text = (info.get("url") or "").lower(), (info.get("text") or "").lower()
+    return url.startswith(("chrome-error:", "edge-error:")) or any(m in text for m in NET_ERROR_MARKERS)
+
+
+def control_url(item_url: str) -> str:
+    """A search that always has results, with the same dates as the query (to tell 'empty' from 'blocked')."""
+    qs = parse_qs(urlparse(item_url).query)
+    dates = " ".join(re.findall(r"\b(?:after|before):\S+", qs.get("q", [""])[0]))
+    url = "https://www.google.com/search?q=" + quote_plus(f"site:linkedin.com/posts/ hiring {dates}".strip())
+    if "tbs" in qs:
+        url += "&tbs=" + qs["tbs"][0]
+    return url
+
+
+def _powershell(command: str, timeout: int = 60) -> str:
+    try:
+        return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True,
+                              text=True, timeout=timeout).stdout
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def other_runs() -> list[str]:
+    """Other search scripts (7 / 9 / 10, or the Campus copy) that use the automation browser."""
+    out = _powershell("Get-CimInstance Win32_Process -Filter \"Name like 'python%' or Name='py.exe'\" | "
+                      "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }")
+    me = {os.getpid(), os.getppid()}
+    hits = []
+    for line in out.splitlines():
+        pid, _, cmd = line.partition("|")
+        if pid.strip().isdigit() and int(pid) not in me and any(s in cmd for s in OTHER_RUN_SCRIPTS):
+            hits.append(next(s for s in OTHER_RUN_SCRIPTS if s in cmd))
+    return hits
+
+
+def wait_for_other_runs() -> None:
+    start, last = time.time(), 0.0
+    while True:
+        running = other_runs()
+        if not running:
+            return
+        if time.time() - last > 300:
+            last = time.time()
+            s7.log(f"Another search run is still using the browser ({', '.join(sorted(set(running)))}) - "
+                   f"waiting for it to finish ({(time.time() - start) / 60:.0f} min so far)   [Q] quit")
+        for _ in range(30):
+            if console_key() == "q":
+                raise SystemExit(1)
+            time.sleep(1)
+
+
+def kill_profile_edge() -> None:
+    """End only the Edge processes of the automation profile (your normal Edge is not touched)."""
+    prof = str(s7.PROFILE_DIR).replace("'", "''")
+    _powershell("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | "
+                f"Where-Object {{ $_.CommandLine -like '*{prof}*' }} | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+
+
+_orig_classify = s7.classify
+RUNNER = None
+
+
+def classify(info: dict) -> str:
+    kind = _orig_classify(info)
+    if kind in ("unknown", "loading") and is_net_error(info):
+        return "soft_block"                  # leave the page quickly; the run loop checks the internet
+    if kind == "consent" and RUNNER is not None:
+        RUNNER.dismiss_consent()
+    return kind
+
+
+s7.classify = classify
+
+
+# =====================================================================================
+# the run
+# =====================================================================================
 class BatchedRunner(s7.Runner):
-    """Script 7's tab loop, but saves and closes the tabs after every BATCH_TABS result pages."""
+    """Script 7's tab loop, but saved and closed every BATCH_TABS result pages, and able to run unattended."""
+
+    # ---- browser -------------------------------------------------------------------------------------------
+    def dismiss_consent(self) -> None:
+        now = time.time()
+        if now - getattr(self, "_consent_at", 0.0) < 5:
+            return
+        self._consent_at = now
+        try:
+            clicked = self.driver.execute_script(CONSENT_JS)
+            if clicked:
+                s7.log(f"   Google consent page: clicked '{clicked}'")
+        except Exception:  # noqa: BLE001
+            pass
 
     def close_batch_tabs(self) -> None:
         d = self.driver
@@ -161,35 +299,6 @@ class BatchedRunner(s7.Runner):
         except Exception:  # noqa: BLE001
             return False
 
-    def rest_between_batches(self, span: tuple[float, float] = BATCH_GAP, why: str = "before the next batch") -> None:
-        """Random break. Late files are still picked up. [G] go now, [Q] quit -
-        typed in this console window only, so typing elsewhere during the break is safe."""
-        gap = random.uniform(*span)
-        s7.log(f"   resting {gap / 60:.1f} min {why}   "
-               "(in this window: [G] go now   [Q] quit)")
-        end, last = time.time() + gap, time.time()
-        while time.time() < end:
-            self.scan()
-            key = console_key()
-            if key == "q":
-                raise KeyboardInterrupt
-            if key == "g":
-                s7.log("   rest cut short - opening the next batch")
-                return
-            if time.time() - last >= 60:
-                last = time.time()
-                s7.log(f"   {(end - time.time()) / 60:.1f} min left")
-            time.sleep(1)
-
-    def save_open_batch(self, opened: list, batch_no: int, why: str = "") -> tuple[list, int]:
-        """Wait until every open results tab is saved (Save all tabs / auto-save). Returns (new opened, batch_no)."""
-        if not opened:
-            return opened, batch_no
-        s7.log(f"=== Batch {batch_no} complete{f' ({why})' if why else ''} ===")
-        self.wait_for_batch(opened)
-        self.stop_if_nothing_saved(opened)
-        return [], batch_no + 1
-
     def restart_browser(self) -> None:
         """Close Edge completely and start a fresh session on the same profile (SingleFile and its
         auto-save setting are kept). The open tabs must be saved before this is called."""
@@ -203,12 +312,10 @@ class BatchedRunner(s7.Runner):
             self.driver.quit()
         except Exception:  # noqa: BLE001
             pass
-        for _ in range(60):
-            if not s7.cdp_up():
-                break
-            time.sleep(0.5)
-        else:
-            log("   the browser did not close - carrying on with the same browser")
+        if not self._wait_cdp_down(30):
+            log("   the browser did not close - ending the automation Edge processes")
+            kill_profile_edge()
+            self._wait_cdp_down(30)
         time.sleep(3)
         for attempt in range(1, 4):
             try:
@@ -216,120 +323,317 @@ class BatchedRunner(s7.Runner):
                 self.driver = s7.attach()
                 break
             except (SystemExit, Exception) as exc:  # noqa: BLE001
-                log(f"   Edge did not start again (attempt {attempt}/3): {exc}")
+                log(f"   Edge did not start again (attempt {attempt}/3): {str(exc).splitlines()[0][:150] if str(exc) else exc!r}")
+                kill_profile_edge()
                 time.sleep(30)
         else:
             raise s7.BrowserGone()
         self.close_old_tabs()
         self.saw_soft_block = False
+        self.first_tab = True
         log("   fresh browser ready")
 
-    def run(self) -> None:
+    @staticmethod
+    def _wait_cdp_down(seconds: float) -> bool:
+        end = time.time() + seconds
+        while time.time() < end:
+            if not s7.cdp_up():
+                return True
+            time.sleep(0.5)
+        return False
+
+    # ---- waiting -------------------------------------------------------------------------------------------
+    def rest_between_batches(self, span: tuple[float, float] = BATCH_GAP, why: str = "before the next batch") -> None:
+        """Random break. Late files are still picked up. [G] go now, [Q] quit -
+        typed in this console window only, so typing elsewhere during the break is safe."""
+        gap = random.uniform(*span)
+        s7.log(f"   resting {gap / 60:.1f} min {why}   "
+               "(in this window: [G] go now   [Q] quit)")
+        end, last = time.time() + gap, time.time()
+        while time.time() < end:
+            self.scan()
+            key = console_key()
+            if key == "q":
+                raise KeyboardInterrupt
+            if key == "g":
+                s7.log("   rest cut short")
+                return
+            if time.time() - last >= 60:
+                last = time.time()
+                s7.log(f"   {(end - time.time()) / 60:.1f} min left")
+            time.sleep(1)
+
+    def wait_for_internet(self) -> None:
+        if internet_ok():
+            return
+        s7.log("   the internet is down - waiting for it to come back")
+        start, last = time.time(), time.time()
+        while not internet_ok():
+            if time.time() - start > OFFLINE_GIVE_UP:
+                s7.log(f"!!! no internet for {OFFLINE_GIVE_UP // 3600} hours - stopping")
+                raise StopRun
+            if time.time() - last > 300:
+                last = time.time()
+                s7.log(f"   still no internet ({(time.time() - start) / 60:.0f} min)")
+            for _ in range(30):
+                if console_key() == "q":
+                    raise KeyboardInterrupt
+                time.sleep(1)
+        s7.log(f"   internet is back after {(time.time() - start) / 60:.0f} min")
+        time.sleep(10)
+
+    def pause_between_queries(self) -> None:
+        lo, hi = s7.SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
+        pause = random.uniform(lo, hi)
+        why = " (cooldown after soft block)" if self.saw_soft_block else ""
+        s7.log(f"   pause {pause:.0f}s{why}")
+        end = time.time() + pause
+        while time.time() < end:
+            self.scan()
+            if s7.poll_key() == "q":
+                raise KeyboardInterrupt
+            time.sleep(1)
+
+    # ---- saving --------------------------------------------------------------------------------------------
+    def save_open_batch(self, why: str = "") -> bool:
+        """Wait until every open results tab is saved (Save all tabs / auto-save).
+        Returns False when not a single file arrived (overnight: auto-save off or SingleFile stuck)."""
+        if not self.opened:
+            return True
+        s7.log(f"=== Batch {self.batch_no} complete{f' ({why})' if why else ''} ===")
+        opened, self.opened, self.batch_no = self.opened, [], self.batch_no + 1
+        self.wait_for_batch(opened)
+        unsaved = [i for i in opened if self.state.done.get(i.key) != "saved"]
+        if not OVERNIGHT:
+            return True
+        for i in unsaved:
+            if i.key not in self.save_retried:
+                self.save_retried.add(i.key)
+                self.pending.append(i)
+        if unsaved and len(unsaved) < len(opened):
+            s7.log(f"   {len(unsaved)} tab(s) were not saved - they will be tried again at the end")
+        if len(unsaved) == len(opened):
+            self.empty_batches += 1
+            if self.empty_batches >= 2:
+                s7.log("!!! Two batches in a row produced no file - SingleFile auto-save looks OFF "
+                       "(right-click the SingleFile button > Auto-save > all tabs). Stopping.")
+                raise StopRun
+            s7.log("   no file arrived for this batch - the browser will be restarted and these tabs tried again")
+            return False
+        self.empty_batches = 0
+        return True
+
+    # ---- outcomes ------------------------------------------------------------------------------------------
+    def google_answered(self) -> None:
+        self.streak, self.long_breaks, self.blocked_since = 0, 0, None
+
+    def control_has_results(self, item) -> bool:
+        s7.log("   'no results' - checking with a search that always has results ...")
+        self.open_tab(self.first_tab)
+        self.first_tab = False
+        from selenium.common.exceptions import TimeoutException
+        try:
+            self.driver.get(control_url(item.url))
+        except TimeoutException:
+            pass
+        status, info = s7.Runner.wait_for_results(self, item)
+        self.first_tab = self.drop_current_tab()
+        if status == "quit":
+            raise KeyboardInterrupt
+        ok = status == "results"
+        s7.log("   the control search has results -> Google is answering" if ok
+               else "   the control search is blocked too -> Google is blocking")
+        return ok
+
+    def on_block(self, item, why: str) -> None:
         log = s7.log
-        first_tab = True
-        opened: list = []
-        batch_no = 1
-        blocked: set[str] = set()
-        retried: set[str] = set()
-        streak = 0
+        log(f"   Google block ({why}) - saving the open tabs, then restarting the browser")
+        self.streak += 1
+        if self.blocked_since is None:
+            self.blocked_since = time.time()
+        self.save_open_batch("before the browser restart")
+        if time.time() - self.blocked_since > GIVE_UP_BLOCKED:
+            log(f"!!! Google has been blocking for over {GIVE_UP_BLOCKED // 3600} hours - stopping")
+            raise StopRun
+        self.restart_browser()
+        if self.streak >= BLOCK_STREAK:
+            self.long_breaks += 1
+            f = min(2 ** (self.long_breaks - 1), 4)
+            self.rest_between_batches((BLOCK_REST[0] * f, BLOCK_REST[1] * f),
+                                      f"- {self.streak} blocks in a row (Google is pushing back)")
+            self.streak = 0
+        else:
+            self.rest_between_batches(RESTART_REST, "after the browser restart")
+        self.retry_or_skip(item, "skip")
+
+    def retry_or_skip(self, item, status: str) -> None:
+        if item.key not in self.retried:
+            self.retried.add(item.key)
+            s7.log("   this query will be tried once more")
+            self.pending.insert(0, item)
+            return
+        self.result[item.key] = status
+        self.blocked.add(item.card)
+        s7.log(f"   skipped ({status}) - it will be tried again on the next run")
+
+    def recover(self, item, exc: BaseException) -> None:
+        """Unexpected problem (browser crashed / hung / anything else): restart the browser and carry on."""
+        s7.log(f"   !!! problem: {type(exc).__name__}: {(str(exc).splitlines() or [''])[0][:200]}")
+        for line in traceback.format_exc().splitlines()[-6:]:
+            s7.log(f"      {line}")
+        try:
+            self.save_open_batch("before recovering")
+        except StopRun:
+            raise
+        except Exception:  # noqa: BLE001
+            for i in self.opened:
+                if self.state.done.get(i.key) != "saved" and i.key not in self.save_retried:
+                    self.save_retried.add(i.key)
+                    self.pending.append(i)
+            self.opened = []
+        self.wait_for_internet()
+        self.restart_browser()
+        self.retry_or_skip(item, "error")
+
+    # ---- one query -----------------------------------------------------------------------------------------
+    def process(self, item) -> None:
+        log = s7.log
+        self.step += 1
+        tag = f"[{self.step}, {len(self.pending)} left]"
+        if item.card in self.blocked:
+            log(f"{tag} {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
+            return
+        open_it, reason = self.should_open_later_page(item)
+        if not open_it:
+            log(f"{tag} {item.card} page {item.page}: skipped ({reason})")
+            self.state.set(item.key, "n/a")
+            self.remember_page(item, {"posts": 0, "next": False})
+            return
+        log(f"{tag} {item.card} - page {item.page}")
+        self.open_tab(self.first_tab)
+        self.first_tab = False
+        from selenium.common.exceptions import TimeoutException
+        try:
+            self.driver.get(item.url)
+        except TimeoutException:
+            pass
+        status, info = self.wait_for_results(item)
+        if status == "quit":
+            raise KeyboardInterrupt
+
+        if status == "results":
+            self.google_answered()
+            self.remember_page(item, info)
+            self.opened.append(item)
+            self.result[item.key] = "opened"
+            log(f"   results page ready ({info.get('posts', 0)} LinkedIn links"
+                f"{', has Next' if info.get('next') else ''}) - tab {len(self.opened)} of {BATCH_TABS} "
+                f"in batch {self.batch_no}")
+        elif status == "empty":
+            self.google_answered()
+            self.mark_empty(item)
+            self.first_tab = self.drop_current_tab()
+        else:
+            self.first_tab = self.drop_current_tab()
+            if info and is_net_error(info) or not internet_ok():
+                log("   the page did not load (network problem)")
+                self.wait_for_internet()
+                self.retry_or_skip(item, "network")
+                return
+            if _orig_classify(info or {}) == "soft_block" and self.control_has_results(item):
+                self.google_answered()
+                # Google answers again: look at the query once more (the block may just have lifted)
+                s7.log("   looking at the query once more ...")
+                self.open_tab(self.first_tab)
+                self.first_tab = False
+                try:
+                    self.driver.get(item.url)
+                except TimeoutException:
+                    pass
+                status, info = s7.Runner.wait_for_results(self, item)
+                if status == "quit":
+                    raise KeyboardInterrupt
+                if status == "results":
+                    self.remember_page(item, info)
+                    self.opened.append(item)
+                    self.result[item.key] = "opened"
+                    log(f"   results page ready this time ({info.get('posts', 0)} LinkedIn links) - "
+                        f"tab {len(self.opened)} of {BATCH_TABS} in batch {self.batch_no}")
+                else:
+                    self.first_tab = self.drop_current_tab()
+                    self.mark_empty(item)
+            else:
+                kind = _orig_classify(info) if info else ""
+                self.on_block(item, kind if kind in ("soft_block", "captcha") else status)
+                return
+
+        if len(self.opened) >= BATCH_TABS:
+            all_failed = not self.save_open_batch()
+            self.close_batch_tabs()
+            log(f"   batch {self.batch_no - 1} tabs closed")
+            self.first_tab = True
+            if all_failed:
+                self.restart_browser()
+            if self.pending:
+                self.rest_between_batches()
+            return
+        if self.pending:
+            self.pause_between_queries()
+
+    def mark_empty(self, item) -> None:
+        self.state.set(item.key, "empty")
+        self.result[item.key] = "empty"
+        self.remember_page(item, {"posts": 0, "next": False})
+        s7.log("   genuinely empty" + ("" if item.page == 1 else f" (page {item.page})")
+               + " - later pages for this query will be skipped")
+
+    def run(self) -> None:
+        global RUNNER
+        RUNNER = self
+        log = s7.log
+        self.first_tab, self.opened, self.batch_no, self.step = True, [], 1, 0
+        self.blocked, self.retried, self.save_retried = set(), set(), set()
+        self.streak, self.long_breaks, self.blocked_since = 0, 0, None
+        self.errors, self.empty_batches = 0, 0
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
-        pending = list(todo)
-        while pending:
-            item = pending.pop(0)
-            n = len(todo) - len(pending)
-            if item.card in blocked:
-                log(f"[{n}/{len(todo)}] {item.card} page {item.page}: left for the next run (an earlier page was not loaded)")
-                continue
-            open_it, reason = self.should_open_later_page(item)
-            if not open_it:
-                log(f"[{n}/{len(todo)}] {item.card} page {item.page}: skipped ({reason})")
-                self.state.set(item.key, "n/a")
-                self.remember_page(item, {"posts": 0, "next": False})
-                continue
-            log(f"[{n}/{len(todo)}] {item.card} - page {item.page}")
-            self.open_tab(first_tab)
-            first_tab = False
-            from selenium.common.exceptions import TimeoutException
+        self.pending = list(todo)
+        while True:
+            while self.pending:
+                item = self.pending.pop(0)
+                try:
+                    self.process(item)
+                    self.errors = 0
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - browser crash, hang, anything: recover and go on
+                    self.errors += 1
+                    if self.errors >= MAX_ERRORS_IN_A_ROW:
+                        log(f"!!! {self.errors} problems in a row - stopping")
+                        raise StopRun from exc
+                    try:
+                        self.recover(item, exc)
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as exc2:  # noqa: BLE001
+                        log(f"   !!! recovery failed: {type(exc2).__name__}: {(str(exc2).splitlines() or [''])[0][:200]}")
+                        self.errors += 1
+                        if self.errors >= MAX_ERRORS_IN_A_ROW:
+                            raise StopRun from exc2
+                        time.sleep(60)
             try:
-                self.driver.get(item.url)
-            except TimeoutException:
-                pass
-            status, info = self.wait_for_results(item)
-            if status == "quit":
-                raise KeyboardInterrupt
-            streak = 0 if status in ("results", "empty") else streak + 1
-            if status == "results":
-                self.remember_page(item, info)
-                opened.append(item)
-                self.result[item.key] = "opened"
-                log(f"   results page ready ({info.get('posts', 0)} LinkedIn links"
-                    f"{', has Next' if info.get('next') else ''}) - tab {len(opened)} of {BATCH_TABS} in batch {batch_no}")
-            elif status == "empty":
-                self.state.set(item.key, "empty")
-                self.result[item.key] = "empty"
-                self.remember_page(item, {"posts": 0, "next": False})
-                log("   Accepted as genuinely empty"
-                    + ("" if item.page == 1 else f" (page {item.page})")
-                    + " - later pages for this query will be skipped")
-                first_tab = self.drop_current_tab()
-            else:
-                kind = s7.classify(info) if info else ""
-                google_block = kind in ("soft_block", "captcha") or status == "timeout"
-                first_tab = self.drop_current_tab()
-                if google_block:
-                    log(f"   Google block ({kind or status}) - saving the open tabs, then restarting the browser")
-                    opened, batch_no = self.save_open_batch(opened, batch_no, "before the browser restart")
-                    self.restart_browser()
-                    first_tab = True
-                    if streak >= BLOCK_STREAK:
-                        self.rest_between_batches(BLOCK_REST, f"- {streak} blocks in a row (Google is pushing back)")
-                        streak = 0
-                    else:
-                        self.rest_between_batches(RESTART_REST, "after the browser restart")
-                    if item.key not in retried:
-                        retried.add(item.key)
-                        log("   this query will be tried once more in the fresh browser")
-                        pending.insert(0, item)
-                        continue
-                self.result[item.key] = status
-                log(f"   skipped ({status}) - it will be tried again on the next run")
-                blocked.add(item.card)
-                if google_block:
-                    continue
-
-            if len(opened) >= BATCH_TABS:
-                opened, batch_no = self.save_open_batch(opened, batch_no)
-                self.close_batch_tabs()
-                log(f"   batch {batch_no - 1} tabs closed")
-                first_tab = True
-                if pending:
-                    self.rest_between_batches()
-                continue
-
-            if pending:
-                lo, hi = s7.SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
-                pause = random.uniform(lo, hi)
-                why = " (cooldown after soft block)" if self.saw_soft_block else ""
-                log(f"   pause {pause:.0f}s{why}")
-                end = time.time() + pause
-                while time.time() < end:
-                    self.scan()
-                    if s7.poll_key() == "q":
-                        raise KeyboardInterrupt
-                    time.sleep(1)
-        self.save_open_batch(opened, batch_no, "last")
+                self.save_open_batch("last")
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log(f"   !!! could not finish the last batch: {type(exc).__name__}")
+            if not self.pending:
+                break
         time.sleep(3)
         self.scan()
-
-    def stop_if_nothing_saved(self, opened: list) -> None:
-        if OVERNIGHT and not any(self.state.done.get(i.key) == "saved" for i in opened):
-            s7.log(f"!!! No file arrived for any of the {len(opened)} tabs in this batch - SingleFile auto-save "
-                   "looks OFF (right-click the SingleFile button > Auto-save > all tabs). Stopping.")
-            raise KeyboardInterrupt
 
 
 def auto_answer(prompt: str) -> str:
@@ -380,4 +684,6 @@ if __name__ == "__main__":
     take_batch_arg()
     take_overnight_arg()
     keep_pc_awake()
+    if not {"--dry-run", "--setup", "--mark-covered"} & set(sys.argv):
+        wait_for_other_runs()
     sys.exit(s7.main())
