@@ -46,7 +46,7 @@ from shared.common import (  # noqa: E402
 
 SOURCE = "linkedin_scrape"
 WAIT_SECONDS = 2.0
-RESTART_EVERY = 40          # fresh Edge every N posts, so memory does not build up
+RESTART_EVERY = 10          # fresh Edge every N posts, so memory does not build up
 SCRAPE_ERROR = "[SCRAPE ERROR]"
 BROWSER_LOST = ("tab crashed", "invalid session id", "session deleted", "not connected to devtools",
                 "disconnected", "no such window", "not reachable", "target window already closed",
