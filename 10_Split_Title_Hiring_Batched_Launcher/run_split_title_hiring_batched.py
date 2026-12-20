@@ -15,6 +15,14 @@ Same Edge profile, same SingleFile downloads folder, saved pages go to the proje
 Scripts 2 and 3. Run state and logs are kept in this folder.
 
 Same keys and flags as Script 7, plus --batch N. --only "AI Program Manager" runs a single title.
+
+--overnight (RUN_10N): nobody at the PC. SingleFile auto-save (right-click > Auto-save > all tabs)
+saves each tab as it loads; there are no beeps; CAPTCHA / save waits are short; if a whole batch
+produces no files (auto-save off) the run stops; the end question is answered by itself
+(finished: mark the days covered; stopped early: do not).
+
+3 queries in a row that do not load (soft block / CAPTCHA) -> a 10-15 minute break.
+The PC is kept awake while this script runs.
 """
 
 from __future__ import annotations
@@ -43,6 +51,10 @@ s7.REJECTED = HERE / "rejected"
 
 BATCH_TABS = 8
 BATCH_GAP = (120, 240)          # seconds of rest between batches (random), so the pattern looks human
+BLOCK_STREAK = 3                # this many queries in a row not loading -> long break
+BLOCK_REST = (600, 900)
+OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a CAPTCHA / for a batch's files
+OVERNIGHT = False
 
 TERM_RE = re.compile(r'"[^"]+"|[^\s()]+')
 
@@ -146,11 +158,11 @@ class BatchedRunner(s7.Runner):
         except Exception:  # noqa: BLE001
             return False
 
-    def rest_between_batches(self) -> None:
-        """Random 2-4 minute break. Late files are still picked up. [G] go now, [Q] quit -
+    def rest_between_batches(self, span: tuple[float, float] = BATCH_GAP, why: str = "before the next batch") -> None:
+        """Random break. Late files are still picked up. [G] go now, [Q] quit -
         typed in this console window only, so typing elsewhere during the break is safe."""
-        gap = random.uniform(*BATCH_GAP)
-        s7.log(f"   resting {gap / 60:.1f} min before the next batch   "
+        gap = random.uniform(*span)
+        s7.log(f"   resting {gap / 60:.1f} min {why}   "
                "(in this window: [G] go now   [Q] quit)")
         end, last = time.time() + gap, time.time()
         while time.time() < end:
@@ -172,6 +184,7 @@ class BatchedRunner(s7.Runner):
         opened: list = []
         batch_no = 1
         blocked: set[str] = set()
+        streak = 0
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done in an earlier run of this window")
         log(f"Tabs are saved in batches of {BATCH_TABS}.")
@@ -198,6 +211,7 @@ class BatchedRunner(s7.Runner):
             status, info = self.wait_for_results(item)
             if status == "quit":
                 raise KeyboardInterrupt
+            streak = 0 if status in ("results", "empty") else streak + 1
             if status == "results":
                 self.remember_page(item, info)
                 opened.append(item)
@@ -221,11 +235,17 @@ class BatchedRunner(s7.Runner):
             if len(opened) >= BATCH_TABS:
                 log(f"=== Batch {batch_no} complete ===")
                 self.wait_for_batch(opened)
+                self.stop_if_nothing_saved(opened)
                 self.close_batch_tabs()
                 log(f"   batch {batch_no} tabs closed")
                 opened, first_tab, batch_no = [], True, batch_no + 1
                 if n < len(todo):
                     self.rest_between_batches()
+                continue
+
+            if streak >= BLOCK_STREAK and n < len(todo):
+                self.rest_between_batches(BLOCK_REST, f"- {streak} queries in a row did not load (Google is pushing back)")
+                streak = 0
                 continue
 
             if n < len(todo):
@@ -244,6 +264,39 @@ class BatchedRunner(s7.Runner):
             self.wait_for_batch(opened)
         time.sleep(3)
         self.scan()
+
+    def stop_if_nothing_saved(self, opened: list) -> None:
+        if OVERNIGHT and not any(self.state.done.get(i.key) == "saved" for i in opened):
+            s7.log(f"!!! No file arrived for any of the {len(opened)} tabs in this batch - SingleFile auto-save "
+                   "looks OFF (right-click the SingleFile button > Auto-save > all tabs). Stopping.")
+            raise KeyboardInterrupt
+
+
+def auto_answer(prompt: str) -> str:
+    """--overnight: answer the end-of-run question. Finished -> mark covered; stopped early -> do not."""
+    answer = "n" if prompt.startswith("Stopped early") else "y"
+    s7.log(f"{prompt}{answer}   (answered automatically: --overnight)")
+    return answer
+
+
+def keep_pc_awake() -> None:
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)   # CONTINUOUS | SYSTEM_REQUIRED
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def take_overnight_arg() -> None:
+    global OVERNIGHT
+    if "--overnight" in sys.argv:
+        sys.argv.remove("--overnight")
+        OVERNIGHT = True
+        s7.alert_beep = lambda *a, **k: None
+        s7.RESULT_TIMEOUT = OVERNIGHT_WAIT
+        s7.BATCH_SAVE_WAIT = OVERNIGHT_WAIT
+        s7.input = auto_answer
+        s7.log("OVERNIGHT mode: no beeps, SingleFile auto-save must be ON, the end question is answered by itself.")
 
 
 def take_batch_arg() -> None:
@@ -265,4 +318,6 @@ s7.Runner = BatchedRunner
 
 if __name__ == "__main__":
     take_batch_arg()
+    take_overnight_arg()
+    keep_pc_awake()
     sys.exit(s7.main())
