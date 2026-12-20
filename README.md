@@ -45,6 +45,13 @@ Shared code: `shared/common.py`
 2. Run **Script 2** launcher → sends applications for snippets that already contain `@email` addresses (up to 10).
 3. Run **Script 3** launcher → for snippets without emails, opens each LinkedIn post briefly in Edge InPrivate, appends text to `data/scraped_posts/linkedin_posts_YYYY-MM-DD.txt`, then sends up to 10. After Script 3 finishes its HTML work, processed `LinkedIn-Post*.html` files are moved to `archive/LinkedIn-Post_HTML/` (including same-day re-runs).
 
+The Script 2 and 3 launchers run the script under `shared\watchdog.py`. If the script prints nothing for 10 minutes (hung) or crashes, the watchdog closes it, together with any Edge it opened, and starts it again, up to 5 times. It carries on from where it stopped:
+- **Script 3** skips posts already read today and queues each post's emails as soon as it is read. Posts whose read failed (for example Edge ran out of memory) are tried again, even if their HTML page has been archived. A crashed Edge tab is replaced by a fresh Edge on the spot, and Edge is restarted every 40 posts to keep memory low.
+- **Script 2** skips HTML files already imported.
+- **Both** never send an address twice. The 10-per-run limit counts across restarts: a run that sent 4 before a restart sends at most 6 more.
+
+Logs: `data\logs\Script_2_<date>.log` and `data\logs\Script_3_<date>.log`.
+
 Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. Already-imported HTML is not re-parsed. Edge re-opens only posts that are still missing from today’s scrape file (or with `--force-rescrape`).
 
 ---

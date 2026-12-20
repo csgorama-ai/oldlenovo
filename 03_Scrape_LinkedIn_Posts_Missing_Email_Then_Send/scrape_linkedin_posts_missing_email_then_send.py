@@ -39,6 +39,7 @@ from shared.common import (  # noqa: E402
     pending_count,
     queue_email,
     scrape_day_completed,
+    send_limit_left,
     send_pending_cycle,
     sent_count,
 )
@@ -139,8 +140,10 @@ def scrape_posts_to_daily_file(
     out_path: Path,
     *,
     append: bool = False,
+    on_post=None,
 ) -> tuple[int, list[dict]]:
-    """Open each post in Edge InPrivate; write text; return (opened, extracted rows)."""
+    """Open each post in Edge InPrivate; write text; return (opened, extracted rows).
+    on_post(row) is called right after each post, so its emails are queued even if the run is cut off."""
     from selenium import webdriver
     from selenium.webdriver.edge.options import Options
 
@@ -159,7 +162,7 @@ def scrape_posts_to_daily_file(
     if append and out_path.exists():
         with out_path.open("a", encoding="utf-8") as fh:
             fh.write(
-                f"\n# Incremental scrape {now_iso()} — posts planned: {len(posts)}\n\n"
+                f"\n# Continued scrape {now_iso()} — posts planned: {len(posts)}\n\n"
             )
     else:
         out_path.write_text(header, encoding="utf-8")
@@ -235,16 +238,17 @@ def scrape_posts_to_daily_file(
 
             emails = extract_emails(body_text)
             print(f"    emails found: {emails if emails else '(none)'}")
-            extracted.append(
-                {
-                    "url": url,
-                    "title": post.get("title") or "",
-                    "snippet": (body_text or "")[:500],
-                    "source_file": post.get("source_file") or "",
-                    "emails": emails,
-                    "full_text": body_text,
-                }
-            )
+            row = {
+                "url": url,
+                "title": post.get("title") or "",
+                "snippet": (body_text or "")[:500],
+                "source_file": post.get("source_file") or "",
+                "emails": emails,
+                "full_text": body_text,
+            }
+            extracted.append(row)
+            if on_post:
+                on_post(row)
     finally:
         try:
             driver.quit()
@@ -272,9 +276,10 @@ def queue_from_extracted(conn, extracted: list[dict], cycle_date: str) -> int:
     return queued
 
 
-def requeue_from_daily_file_if_needed(conn, out_path: Path, cycle_date: str) -> int:
-    """If scrape already done but queue empty of this source pending, re-parse the day file."""
-    if pending_count(conn, SOURCE) > 0:
+def requeue_from_daily_file_if_needed(conn, out_path: Path, cycle_date: str, *, always: bool = False) -> int:
+    """Re-parse the day file and queue its emails (an address already pending or sent is never queued twice).
+    Normally only when nothing of this source is pending; always=True when resuming a cut-off run."""
+    if not always and pending_count(conn, SOURCE) > 0:
         return 0
     if not out_path.exists():
         return 0
@@ -390,11 +395,17 @@ def main() -> int:
             if found != len(posts):
                 print(f"Skipping {found - len(posts)} post(s) already scraped on an earlier day.")
 
-        if day_already_done and not force:
+        resuming = not force and not day_already_done and out_path.exists()
+        if not force and out_path.exists():
             already_urls = urls_already_in_day_file(out_path)
+            found = len(posts)
             posts = [p for p in posts if p["url"] not in already_urls]
             append_scrape = True
-            if not posts:
+            if resuming:
+                print(f"Carrying on from where the last run stopped: {found - len(posts)} post(s) "
+                      f"already read today, {len(posts)} to go.")
+                requeue_from_daily_file_if_needed(conn, out_path, cycle_date, always=True)
+            elif not posts:
                 print(
                     f"Scrape already completed for {cycle_date}. "
                     f"No new no-email posts in remaining HTML. Day file: {out_path}"
@@ -410,10 +421,15 @@ def main() -> int:
                 f"Found {len(posts)} post(s) without snippet emails "
                 f"({mode} Edge scrape)."
             )
+            queued = 0
+
+            def queue_now(row: dict) -> None:
+                nonlocal queued
+                queued += queue_from_extracted(conn, [row], cycle_date)
+
             opened, extracted = scrape_posts_to_daily_file(
-                posts, out_path, append=append_scrape
+                posts, out_path, append=append_scrape, on_post=queue_now
             )
-            queued = queue_from_extracted(conn, extracted, cycle_date)
             prior_opened = 0
             if append_scrape and day_already_done:
                 row = conn.execute(
@@ -432,7 +448,8 @@ def main() -> int:
                 f"day_total={prior_opened + opened}). Newly queued emails={queued}."
             )
         elif not (day_already_done and not force):
-            print("No no-email LinkedIn posts found in LinkedIn-Post*.html files.")
+            print("Every post was already read in the last run." if resuming
+                  else "No no-email LinkedIn posts found in LinkedIn-Post*.html files.")
             mark_scrape_day(
                 conn,
                 scrape_date=cycle_date,
@@ -463,13 +480,14 @@ def main() -> int:
         print("Scrape-only mode — not sending.")
         return 0
 
-    limit = max(1, min(int(args.limit), MAX_EMAILS_PER_CYCLE))
-    send_pending_cycle(
-        conn,
-        source=SOURCE,
-        limit=limit,
-        dry_run=args.dry_run,
-    )
+    limit = send_limit_left(conn, SOURCE, max(1, min(int(args.limit), MAX_EMAILS_PER_CYCLE)))
+    if limit:
+        send_pending_cycle(
+            conn,
+            source=SOURCE,
+            limit=limit,
+            dry_run=args.dry_run,
+        )
     print_status(conn, cycle_date)
     return 0
 

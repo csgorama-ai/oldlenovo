@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import smtplib
 import sqlite3
@@ -492,6 +493,24 @@ def sent_count(conn: sqlite3.Connection, source: Optional[str] = None, cycle_dat
     return int(conn.execute(sql, params).fetchone()["c"])
 
 
+RUN_STARTED_ENV = "LINKEDIN_RUN_STARTED"   # set by shared/watchdog.py for every restart of one run
+
+
+def send_limit_left(conn: sqlite3.Connection, source: str, limit: int) -> int:
+    """The per-run limit minus what this run already sent before a watchdog restart."""
+    started = os.environ.get(RUN_STARTED_ENV)
+    if not started:
+        return limit
+    done = int(conn.execute(
+        "SELECT COUNT(*) AS c FROM email_queue WHERE source = ? AND status = 'sent' AND sent_at >= ?",
+        (source, started),
+    ).fetchone()["c"])
+    if done:
+        print(f"{done} email(s) were already sent in this run before the restart; "
+              f"{max(0, limit - done)} left of the {limit} per run.")
+    return max(0, limit - done)
+
+
 def fetch_pending(
     conn: sqlite3.Connection,
     *,
@@ -586,7 +605,7 @@ def send_application_email(row: sqlite3.Row, app_password: str) -> None:
     attachment.add_header("Content-Disposition", "attachment", filename=CV_PATH.name)
     msg.attach(attachment)
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=90) as server:
         server.login(FROM_EMAIL, app_password)
         server.sendmail(FROM_EMAIL, [row["email"]], msg.as_string())
 

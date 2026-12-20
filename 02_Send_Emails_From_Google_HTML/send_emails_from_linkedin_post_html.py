@@ -24,6 +24,7 @@ from shared.common import (  # noqa: E402
     parse_linkedin_post_html,
     pending_count,
     queue_email,
+    send_limit_left,
     send_pending_cycle,
     sent_count,
 )
@@ -141,13 +142,14 @@ def main() -> int:
         print("Import-only mode — not sending.")
         return 0
 
-    limit = max(1, min(int(args.limit), MAX_EMAILS_PER_CYCLE))
-    send_pending_cycle(
-        conn,
-        source=SOURCE,
-        limit=limit,
-        dry_run=args.dry_run,
-    )
+    limit = send_limit_left(conn, SOURCE, max(1, min(int(args.limit), MAX_EMAILS_PER_CYCLE)))
+    if limit:
+        send_pending_cycle(
+            conn,
+            source=SOURCE,
+            limit=limit,
+            dry_run=args.dry_run,
+        )
     print_status(conn)
     return 0
 
