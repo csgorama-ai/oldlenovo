@@ -177,12 +177,53 @@ def is_noise_email(email: str) -> bool:
     return False
 
 
+# --- Domain-ending check ---------------------------------------------------------------------------
+# Catches a typo in the post where the next word is glued to the email, e.g. "hr@abc.comhttps" or
+# "srodha@fynehand.inSrodha". The last part of the domain must be a real domain ending (official IANA list
+# in shared/tlds.txt). If it is not, the part after a real ending is cut off; if nothing fits, the address
+# is dropped. Common endings are tried first so "abc.co.inThanks" becomes ".in", not ".int".
+TLD_FILE = Path(__file__).with_name("tlds.txt")
+COMMON_TLDS = ("com", "net", "org", "info", "biz", "edu", "gov", "in", "co", "io", "ai", "ae", "uk", "us",
+               "sa", "qa", "om", "kw", "bh", "ie", "au", "nz", "za", "ng", "ke", "sg", "my", "ph", "lk",
+               "eg", "jo", "tr", "de", "fr", "nl", "eu", "ca", "jobs")
+_TLDS: Optional[set[str]] = None
+
+
+def _valid_tlds() -> set[str]:
+    global _TLDS
+    if _TLDS is None:
+        try:
+            _TLDS = {l.strip().lower() for l in TLD_FILE.read_text(encoding="ascii").splitlines()
+                     if l.strip() and not l.startswith("#")}
+        except OSError:
+            _TLDS = set()          # list missing: check is skipped, behaviour as before
+    return _TLDS
+
+
+def fix_email_ending(email: str) -> Optional[str]:
+    """Return the email with a glued-on word removed from the domain ending, or None if no valid ending."""
+    tlds = _valid_tlds()
+    local, _, domain = email.rpartition("@")
+    head, _, last = domain.rpartition(".")
+    if not tlds or not head or last.lower() in tlds:
+        return email
+    low = last.lower()
+    candidates = [t for t in sorted(COMMON_TLDS, key=len, reverse=True) if low.startswith(t)]
+    if not candidates:
+        candidates = [low[:n] for n in range(len(low) - 1, 1, -1) if low[:n] in tlds]
+    if not candidates:
+        return None
+    return f"{local}@{head}.{last[:len(candidates[0])]}"
+
+
 def extract_emails(text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for match in EMAIL_RE.findall(text or ""):
         # Strip trailing punctuation often glued in snippets
-        cleaned = match.rstrip(".,;:)")
+        cleaned = fix_email_ending(match.rstrip(".,;:)"))
+        if not cleaned:
+            continue
         norm = cleaned.lower()
         if is_noise_email(cleaned) or norm in seen:
             continue
@@ -313,18 +354,24 @@ def archive_linkedin_post_html_files(
     folder: Optional[Path] = None,
     *,
     archive_dir: Optional[Path] = None,
+    only_filenames: Optional[Iterable[str]] = None,
 ) -> list[Path]:
     """
     Move LinkedIn-Post*.html into the archive folder.
     If folder is None, searches the project root and Script 1 folder.
+    If only_filenames is set, only those basenames are moved.
     Returns destination paths. Name collisions get a timestamp suffix.
     """
     archive_dir = archive_dir or ARCHIVE_HTML_DIR
     ensure_dirs()
     archive_dir.mkdir(parents=True, exist_ok=True)
 
+    allow = {name.lower() for name in only_filenames} if only_filenames is not None else None
+
     moved: list[Path] = []
     for src in list_linkedin_post_html_files(folder):
+        if allow is not None and src.name.lower() not in allow:
+            continue
         dest = archive_dir / src.name
         if dest.exists():
             stem = src.stem
@@ -339,6 +386,22 @@ def archive_linkedin_post_html_files(
             rel = dest
         print(f"  Archived: {src} -> {rel}")
     return moved
+
+
+def archive_processed_linkedin_post_html_files(
+    conn: sqlite3.Connection,
+    *,
+    archive_dir: Optional[Path] = None,
+) -> list[Path]:
+    """Move LinkedIn-Post*.html files that Script 2 already recorded as processed."""
+    rows = conn.execute("SELECT filename FROM processed_html_files").fetchall()
+    names = [r["filename"] if isinstance(r, sqlite3.Row) else r[0] for r in rows]
+    if not names:
+        return []
+    return archive_linkedin_post_html_files(
+        archive_dir=archive_dir,
+        only_filenames=names,
+    )
 
 
 def guess_role(title: str, snippet: str) -> str:

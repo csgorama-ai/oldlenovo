@@ -5,16 +5,18 @@ Uses Microsoft Edge InPrivate (no LinkedIn login). Captures post text in ~2 seco
 before the login wall becomes a problem, appends everything for the day into one file,
 queues any emails found, then sends up to 10 applications.
 
-If this script already completed the Edge scrape for today, a re-run skips Edge and
-only sends more pending emails from today's queue.
+If this script already completed the Edge scrape for today, a re-run still opens any
+*new* no-email posts found in remaining LinkedIn-Post*.html files; otherwise it only
+sends more pending emails from today's queue.
 
-After a fresh scrape pass, LinkedIn-Post*.html files in the project root are moved to
-archive/LinkedIn-Post_HTML/.
+After Script 3 finishes its HTML work (fresh scrape, incremental scrape, or skip),
+processed LinkedIn-Post*.html files are moved to archive/LinkedIn-Post_HTML/.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from datetime import date
@@ -26,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 from shared.common import (  # noqa: E402
     ARCHIVE_HTML_DIR,
     MAX_EMAILS_PER_CYCLE,
-    archive_linkedin_post_html_files,
+    archive_processed_linkedin_post_html_files,
     connect_db,
     daily_scrape_path,
     extract_emails,
@@ -69,8 +71,20 @@ def collect_no_email_posts(conn) -> list[dict]:
     return posts
 
 
-def scrape_posts_to_daily_file(posts: list[dict], out_path: Path) -> tuple[int, list[dict]]:
-    """Open each post in Edge InPrivate; append text; return (opened, extracted rows)."""
+def urls_already_in_day_file(out_path: Path) -> set[str]:
+    if not out_path.exists():
+        return set()
+    text = out_path.read_text(encoding="utf-8", errors="ignore")
+    return set(re.findall(r"(?m)^URL:\s*(\S+)", text))
+
+
+def scrape_posts_to_daily_file(
+    posts: list[dict],
+    out_path: Path,
+    *,
+    append: bool = False,
+) -> tuple[int, list[dict]]:
+    """Open each post in Edge InPrivate; write text; return (opened, extracted rows)."""
     from selenium import webdriver
     from selenium.webdriver.edge.options import Options
 
@@ -81,13 +95,18 @@ def scrape_posts_to_daily_file(posts: list[dict], out_path: Path) -> tuple[int, 
     options.add_experimental_option("excludeSwitches", ["enable-logging"])
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Fresh file for the day (not cumulative across days)
     header = (
         f"# LinkedIn post scrape for {date.today().isoformat()}\n"
         f"# Started {now_iso()}\n"
         f"# Posts planned: {len(posts)}\n\n"
     )
-    out_path.write_text(header, encoding="utf-8")
+    if append and out_path.exists():
+        with out_path.open("a", encoding="utf-8") as fh:
+            fh.write(
+                f"\n# Incremental scrape {now_iso()} — posts planned: {len(posts)}\n\n"
+            )
+    else:
+        out_path.write_text(header, encoding="utf-8")
 
     extracted: list[dict] = []
     opened = 0
@@ -257,53 +276,81 @@ def main() -> int:
     print_status(conn, cycle_date)
 
     if not args.send_only:
-        already = scrape_day_completed(conn, cycle_date) and not args.force_rescrape
-        if already:
-            print(
-                f"Scrape already completed for {cycle_date}. "
-                f"Skipping Edge. Day file: {out_path}"
-            )
-            requeue_from_daily_file_if_needed(conn, out_path, cycle_date)
-        else:
-            if args.force_rescrape and scrape_day_completed(conn, cycle_date):
-                print("Force-rescrape requested — running Edge again for today.")
-            html_files_before = list_linkedin_post_html_files()
-            posts = collect_no_email_posts(conn)
-            if args.max_posts and args.max_posts > 0:
-                posts = posts[: args.max_posts]
-            if not posts:
-                print("No no-email LinkedIn posts found in LinkedIn-Post*.html files.")
-                mark_scrape_day(
-                    conn,
-                    scrape_date=cycle_date,
-                    output_file=str(out_path),
-                    posts_opened=0,
-                )
-            else:
-                print(f"Found {len(posts)} post(s) without snippet emails.")
-                opened, extracted = scrape_posts_to_daily_file(posts, out_path)
-                queued = queue_from_extracted(conn, extracted, cycle_date)
-                mark_scrape_day(
-                    conn,
-                    scrape_date=cycle_date,
-                    output_file=str(out_path),
-                    posts_opened=opened,
-                )
-                print(
-                    f"Saved scrape to {out_path} (opened={opened}). "
-                    f"Newly queued emails={queued}."
-                )
+        day_already_done = scrape_day_completed(conn, cycle_date)
+        force = bool(args.force_rescrape)
+        if force and day_already_done:
+            print("Force-rescrape requested — running Edge again for today.")
 
-            # After scrape processing, archive the Google HTML result pages.
-            if html_files_before:
+        html_files_before = list_linkedin_post_html_files()
+        posts = collect_no_email_posts(conn)
+        append_scrape = False
+
+        if day_already_done and not force:
+            already_urls = urls_already_in_day_file(out_path)
+            posts = [p for p in posts if p["url"] not in already_urls]
+            append_scrape = True
+            if not posts:
                 print(
-                    f"Archiving {len(html_files_before)} LinkedIn-Post HTML file(s) "
-                    f"to {ARCHIVE_HTML_DIR.relative_to(ROOT)} ..."
+                    f"Scrape already completed for {cycle_date}. "
+                    f"No new no-email posts in remaining HTML. Day file: {out_path}"
                 )
-                moved = archive_linkedin_post_html_files()
-                print(f"Archived {len(moved)} file(s).")
-            else:
-                print("No LinkedIn-Post HTML files left to archive.")
+                requeue_from_daily_file_if_needed(conn, out_path, cycle_date)
+
+        if args.max_posts and args.max_posts > 0:
+            posts = posts[: args.max_posts]
+
+        if posts:
+            mode = "incremental" if append_scrape else "fresh"
+            print(
+                f"Found {len(posts)} post(s) without snippet emails "
+                f"({mode} Edge scrape)."
+            )
+            opened, extracted = scrape_posts_to_daily_file(
+                posts, out_path, append=append_scrape
+            )
+            queued = queue_from_extracted(conn, extracted, cycle_date)
+            prior_opened = 0
+            if append_scrape and day_already_done:
+                row = conn.execute(
+                    "SELECT posts_opened FROM linkedin_scrape_days WHERE scrape_date = ?",
+                    (cycle_date,),
+                ).fetchone()
+                prior_opened = int(row["posts_opened"]) if row else 0
+            mark_scrape_day(
+                conn,
+                scrape_date=cycle_date,
+                output_file=str(out_path),
+                posts_opened=prior_opened + opened,
+            )
+            print(
+                f"Saved scrape to {out_path} (opened={opened}, "
+                f"day_total={prior_opened + opened}). Newly queued emails={queued}."
+            )
+        elif not (day_already_done and not force):
+            print("No no-email LinkedIn posts found in LinkedIn-Post*.html files.")
+            mark_scrape_day(
+                conn,
+                scrape_date=cycle_date,
+                output_file=str(out_path),
+                posts_opened=0,
+            )
+
+        # Processed HTML must leave the root even when Edge was skipped.
+        if html_files_before:
+            print(
+                f"Archiving processed LinkedIn-Post HTML file(s) "
+                f"to {ARCHIVE_HTML_DIR.relative_to(ROOT)} ..."
+            )
+            moved = archive_processed_linkedin_post_html_files(conn)
+            leftover = list_linkedin_post_html_files()
+            print(f"Archived {len(moved)} processed file(s).")
+            if leftover:
+                print(
+                    f"Left {len(leftover)} unprocessed HTML file(s) in place "
+                    "(run Script 2 first to import them)."
+                )
+        else:
+            print("No LinkedIn-Post HTML files left to archive.")
 
     print_status(conn, cycle_date)
 

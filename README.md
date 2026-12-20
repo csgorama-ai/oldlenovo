@@ -41,6 +41,8 @@ Re-run Script 2 or 3 later the same day to send the **next** 10 pending emails. 
 
 - Window = last **5** calendar days **excluding today**.  
   Example: today = 25 Nov → candidates are **20, 21, 22, 23, 24** Nov.
+- Google `after:` and `before:` are both exclusive. Queries use `after:` = first search day **minus 1**, and `before:` = last search day **plus 1**.  
+  Example: today = 19 Dec, search yesterday only → `after:2026-12-17 before:2026-12-19`. `after:2026-12-18 before:2026-12-19` is an empty range.
 - Covered dates are stored in `covered_search_dates`.
 - A new run only includes uncovered days in that window (so it may be fewer than 5).
 - Example: if 20–21 were already covered, the next run targets **22–24** only.
