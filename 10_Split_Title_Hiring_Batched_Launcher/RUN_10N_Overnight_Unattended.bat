@@ -13,11 +13,12 @@ echo   "no results" pages (checks if Google is blocking or the search is really 
 echo   Google blocks (saves open tabs, restarts Edge, longer and longer breaks, stops after 3 hours),
 echo   internet drops (waits), Edge crashes or hangs (restarts Edge), the Google consent page,
 echo   tabs that did not save (tried again at the end), and Script 7 / 9 still running (waits).
+echo A watchdog restarts the run if it crashes or freezes (no log line for 15 min); it resumes where it stopped.
 echo The PC is kept awake. At the end the days are marked covered by itself (not if it stopped early).
 echo Do not type in other windows while it runs (S / E / R / D / Q are read from the whole keyboard).
 echo In the morning: look at logs\run_YYYY-MM-DD.log, then run Script 2, then Script 3.
 echo.
-python "%~dp0run_split_title_hiring_batched.py" --overnight %*
+python "%~dp0watchdog_10.py" --overnight %*
 set ERR=%ERRORLEVEL%
 echo.
 if not "%ERR%"=="0" echo Script 10N finished with code %ERR%.

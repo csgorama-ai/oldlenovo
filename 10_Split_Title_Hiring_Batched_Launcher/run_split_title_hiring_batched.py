@@ -91,8 +91,18 @@ return '';
 TERM_RE = re.compile(r'"[^"]+"|[^\s()]+')
 
 
+EXIT_STOPPED = 3                # stopped on purpose (auto-save off, blocked / offline too long): do not restart
+EXIT_CRASH = 4                  # crashed or too many errors: the watchdog may restart it
+STOP_RESTARTABLE: bool | None = None
+
+
 class StopRun(KeyboardInterrupt):
     """Stop cleanly: Script 7's main() treats it like Q (what is saved stays, days are not marked)."""
+
+    def __init__(self, *args, restartable: bool = False) -> None:
+        super().__init__(*args)
+        global STOP_RESTARTABLE
+        STOP_RESTARTABLE = restartable
 
 
 def split_terms(group: str) -> list[str]:
@@ -613,7 +623,7 @@ class BatchedRunner(s7.Runner):
                     self.errors += 1
                     if self.errors >= MAX_ERRORS_IN_A_ROW:
                         log(f"!!! {self.errors} problems in a row - stopping")
-                        raise StopRun from exc
+                        raise StopRun(restartable=True) from exc
                     try:
                         self.recover(item, exc)
                     except KeyboardInterrupt:
@@ -622,7 +632,7 @@ class BatchedRunner(s7.Runner):
                         log(f"   !!! recovery failed: {type(exc2).__name__}: {(str(exc2).splitlines() or [''])[0][:200]}")
                         self.errors += 1
                         if self.errors >= MAX_ERRORS_IN_A_ROW:
-                            raise StopRun from exc2
+                            raise StopRun(restartable=True) from exc2
                         time.sleep(60)
             try:
                 self.save_open_batch("last")
@@ -663,6 +673,22 @@ def take_overnight_arg() -> None:
         s7.log("OVERNIGHT mode: no beeps, SingleFile auto-save must be ON, the end question is answered by itself.")
 
 
+def take_today_arg() -> None:
+    """--today=YYYY-MM-DD: search as if it were that day (the watchdog pins the start date, so a
+    restart after midnight resumes the same days instead of starting a new window)."""
+    for a in list(sys.argv[1:]):
+        if a.startswith("--today="):
+            sys.argv.remove(a)
+            fixed = date.fromisoformat(a.split("=", 1)[1])
+
+            class FixedDate(date):
+                @classmethod
+                def today(cls):
+                    return fixed
+
+            s7.date = FixedDate
+
+
 def take_batch_arg() -> None:
     global BATCH_TABS
     args = sys.argv[1:]
@@ -680,10 +706,31 @@ def take_batch_arg() -> None:
 s7.build_plan = build_plan
 s7.Runner = BatchedRunner
 
-if __name__ == "__main__":
+def run_main() -> int:
+    take_today_arg()
     take_batch_arg()
     take_overnight_arg()
     keep_pc_awake()
-    if not {"--dry-run", "--setup", "--mark-covered"} & set(sys.argv):
-        wait_for_other_runs()
-    sys.exit(s7.main())
+    try:
+        if not {"--dry-run", "--setup", "--mark-covered"} & set(sys.argv):
+            wait_for_other_runs()
+        code = s7.main()
+    except KeyboardInterrupt:
+        return 1
+    except SystemExit as exc:
+        if isinstance(exc.code, int) or exc.code is None:
+            return exc.code or 0
+        s7.log(f"!!! {exc.code}")
+        return EXIT_CRASH
+    except Exception:  # noqa: BLE001
+        s7.log("!!! Script 10 crashed:")
+        for line in traceback.format_exc().splitlines():
+            s7.log(f"      {line}")
+        return EXIT_CRASH
+    if STOP_RESTARTABLE is not None:
+        return EXIT_CRASH if STOP_RESTARTABLE else EXIT_STOPPED
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(run_main())
