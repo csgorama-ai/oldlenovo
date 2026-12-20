@@ -12,11 +12,16 @@ Starts run_split_title_hiring_batched.py as a child process and keeps an eye on 
 A restarted Script 10 resumes from its run_state.json, so finished pages are not searched again.
 The start date is pinned (--today), so a restart after midnight searches the same days.
 
+Unfinished run (stopped, power cut, PC restarted): the start date is kept in session.json, and the
+next start of any RUN_10 launcher carries on from where it stopped - even on a later day.
+--reset starts a new run instead.
+
 Arguments are passed on to Script 10 (e.g. --overnight --force).
 """
 
 from __future__ import annotations
 
+import json
 import random
 import subprocess
 import sys
@@ -27,6 +32,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "run_split_title_hiring_batched.py"
 LOG_DIR = HERE / "logs"
+STATE_FILE = HERE / "run_state.json"            # Script 10's progress (pages saved / empty / dropped)
+SESSION_FILE = HERE / "session.json"            # the start date of an unfinished run
 
 HANG_MINUTES = 15               # no new line in Script 10's log for this long -> frozen
 MAX_RESTARTS = 8
@@ -88,23 +95,60 @@ def watch(proc: subprocess.Popen, log_file: Path, day: str) -> str:
         time.sleep(CHECK_EVERY)
 
 
+def read_session() -> str | None:
+    try:
+        return json.loads(SESSION_FILE.read_text(encoding="utf-8"))["today"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def pages_done() -> int:
+    try:
+        done = json.loads(STATE_FILE.read_text(encoding="utf-8")).get("done", {})
+        return sum(1 for v in done.values() if v in ("saved", "empty", "n/a", "blocked"))
+    except (OSError, ValueError):
+        return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:  # noqa: BLE001
         pass
     args = sys.argv[1:]
+    dry = "--dry-run" in args
+    reset = "--reset" in args
     pinned = next((a.split("=", 1)[1] for a in args if a.startswith("--today=")), None)
-    day = pinned or date.today().isoformat()
+    resumed = None if (pinned or reset or dry) else read_session()
+    day = pinned or resumed or date.today().isoformat()
     if not pinned:
         args.append(f"--today={day}")
-    log_file = LOG_DIR / f"run_{day}.log"
+    if resumed:
+        wlog(f"Resuming the unfinished run that started on {day} ({pages_done()} page(s) already done). "
+             "To start a new run instead: add --reset", day)
+    elif reset:
+        SESSION_FILE.unlink(missing_ok=True)
+        wlog("--reset: starting a new run (earlier progress forgotten)", day)
+    if not dry:
+        SESSION_FILE.write_text(json.dumps({"today": day}), encoding="utf-8")
     keep_pc_awake()
-    wlog(f"watching Script 10 (frozen = no log line for {HANG_MINUTES} min; up to {MAX_RESTARTS} restarts)", day)
+    code = supervise(args, day)
+    if not dry and (code == EXIT_FINISHED or not STATE_FILE.exists()):
+        SESSION_FILE.unlink(missing_ok=True)
+    elif not dry:
+        wlog(f"The run is not finished ({pages_done()} page(s) done). Starting this launcher again "
+             f"carries on from where it stopped (dates of {day}).", day)
+    return code
 
+
+def supervise(args: list[str], day: str) -> int:
+    log_file = LOG_DIR / f"run_{day}.log"
+    wlog(f"watching Script 10 (frozen = no log line for {HANG_MINUTES} min; up to {MAX_RESTARTS} restarts)", day)
     restarts = block_restarts = 0
     while True:
         proc = subprocess.Popen([sys.executable, str(SCRIPT), *args])
+        if "--reset" in args:
+            args.remove("--reset")         # only the first session forgets earlier progress
         try:
             how = watch(proc, log_file, day)
         except KeyboardInterrupt:

@@ -2,3 +2,4 @@ rejected/
 logs/
 run_state.json
 block_state.json
+session.json
