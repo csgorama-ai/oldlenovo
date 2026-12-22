@@ -9,7 +9,9 @@ echo   right-click the SingleFile button ^> Auto-save ^> "Auto-save all tabs"
 echo   (without it nothing is saved; the run stops itself after two batches with no file)
 echo.
 echo Slow overnight pacing: 20-45 s between queries, batches of 6 tabs, 4-7 min between batches,
-echo a 10-20 min break after every 8 batches, no beeps. Takes about 5.5-6.5 hours. By itself it handles:
+echo a 10-20 min break after every 8 batches. Takes about 5.5-6.5 hours. By itself it handles:
+echo   Google CAPTCHA: 4 beeps - tick "I'm not a robot" in the automation Edge within 2 min;
+echo     not ticked by then: it is treated as a Google block (below) and the run carries on,
 echo   "no results" pages (checks if Google is blocking or the search is really empty),
 echo   Google blocks (drops that query, saves open tabs, closes Edge, new session with the next query;
 echo     longer and longer breaks; stops after 3 hours),

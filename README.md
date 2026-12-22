@@ -181,6 +181,7 @@ Before you leave it: in the automation Edge, right-click the SingleFile button >
 
 What it handles by itself:
 
+- **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, it is handled as a Google block (next point), so a CAPTCHA never holds the run up for more than 2 minutes.
 - **"No results" page:** a control search that always has results tells a genuinely empty search apart from a Google block. Empty searches are marked done and the run moves on.
 - **Google block** (soft block, CAPTCHA, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a 1–2 minute rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row bring a 10–15 minute break, then 20–30, then 40–60. Blocked non-stop for 3 hours: the run stops.
 - **Internet down:** waits up to 3 hours for it to come back.

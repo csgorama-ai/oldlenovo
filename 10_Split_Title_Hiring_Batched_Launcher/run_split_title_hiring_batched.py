@@ -17,7 +17,8 @@ Scripts 2 and 3. Run state and logs are kept in this folder.
 Same keys and flags as Script 7, plus --batch N. --only "AI Program Manager" runs a single title.
 
 --overnight (RUN_10N): nobody at the PC. SingleFile auto-save (right-click > Auto-save > all tabs)
-saves each tab as it loads; no beeps; short CAPTCHA / save waits; the end question is answered by
+saves each tab as it loads; no beeps except 4 for a CAPTCHA (tick it within 2 min, or the query is
+dropped as a Google block and the run carries on); short save waits; the end question is answered by
 itself (finished: mark the days covered; stopped early: do not). Slower, more irregular pacing
 (the whole night is available): 20-45 s between queries, 6 tabs per batch, 4-7 min between batches,
 a 10-20 min break after every 8 batches, 3-5 min rest after a block.
@@ -79,7 +80,9 @@ RESTART_REST = (60, 120)        # rest after a block restarted the browser
 GIVE_UP_BLOCKED = 3 * 3600      # blocked this long without a single result -> stop
 OFFLINE_GIVE_UP = 3 * 3600      # internet down this long -> stop
 MAX_ERRORS_IN_A_ROW = 6         # unexpected errors in a row -> stop
-OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a CAPTCHA / for a batch's files
+OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a page to load / for a batch's files
+CAPTCHA_WAIT = 120              # --overnight: a CAPTCHA beeps 4 times; not ticked in this time -> Google block
+CAPTCHA_BEEPS = 4
 OVERNIGHT = False
 # --overnight pacing: the whole night is available, so Google sees a slower, more irregular pattern
 OVERNIGHT_BATCH_TABS = 6        # unless --batch N is given
@@ -280,11 +283,23 @@ def kill_profile_edge() -> None:
 
 
 _orig_classify = s7.classify
+_orig_poll_key = s7.poll_key
+_beep = s7.alert_beep
 RUNNER = None
+captcha_since: float | None = None
 
 
 def classify(info: dict) -> str:
+    global captcha_since
     kind = _orig_classify(info)
+    if OVERNIGHT:
+        if kind != "captcha":
+            captcha_since = None
+        elif captcha_since is None:
+            captcha_since = time.time()
+            s7.log(f"   >>> Google CAPTCHA - tick 'I'm not a robot' in the automation Edge within "
+                   f"{CAPTCHA_WAIT // 60} min; otherwise this query is dropped and the run carries on")
+            _beep(CAPTCHA_BEEPS)
     if kind in ("unknown", "loading") and is_net_error(info):
         return "soft_block"                  # leave the page quickly; the run loop checks the internet
     if kind == "consent" and RUNNER is not None:
@@ -292,7 +307,18 @@ def classify(info: dict) -> str:
     return kind
 
 
+def poll_key() -> str:
+    """--overnight: a CAPTCHA nobody ticked within CAPTCHA_WAIT counts as [S] skip (handled as a Google block)."""
+    global captcha_since
+    if captcha_since is not None and time.time() - captcha_since > CAPTCHA_WAIT:
+        captcha_since = None
+        s7.log(f"   CAPTCHA not ticked within {CAPTCHA_WAIT // 60} min - moving on")
+        return "s"
+    return _orig_poll_key()
+
+
 s7.classify = classify
+s7.poll_key = poll_key
 
 
 # =====================================================================================
@@ -741,7 +767,8 @@ def take_overnight_arg() -> None:
         BATCH_GAP, RESTART_REST = OVERNIGHT_BATCH_GAP, OVERNIGHT_RESTART_REST
         s7.DELAY_MIN, s7.DELAY_MAX = OVERNIGHT_QUERY_GAP
         s7.SOFT_BLOCK_COOLDOWN = OVERNIGHT_SOFT_BLOCK_COOLDOWN
-        s7.log("OVERNIGHT mode: no beeps, SingleFile auto-save must be ON, the end question is answered by itself.")
+        s7.log(f"OVERNIGHT mode: no beeps except {CAPTCHA_BEEPS} for a CAPTCHA (skipped after "
+               f"{CAPTCHA_WAIT // 60} min), SingleFile auto-save must be ON, the end question is answered by itself.")
         s7.log(f"Overnight pacing: {OVERNIGHT_QUERY_GAP[0]}-{OVERNIGHT_QUERY_GAP[1]} s between queries, "
                f"{BATCH_TABS} tabs per batch, {BATCH_GAP[0] // 60}-{BATCH_GAP[1] // 60} min between batches, "
                f"{OVERNIGHT_LONG_BREAK[0] // 60}-{OVERNIGHT_LONG_BREAK[1] // 60} min break after every "
