@@ -24,9 +24,9 @@ itself (finished: mark the days covered; stopped early: do not). Slower, more ir
 a 10-20 min break after every 8 batches, 3-5 min rest after a block.
 
 What it does by itself (every mode):
-- "No results" page: a control search that always has results is run. If it is blocked too, it is
-  a Google block. If it works, the query is looked at once more: results -> kept; still nothing ->
-  genuinely empty, and the run moves on.
+- "No results" / soft block page: the query is NOT reloaded or tried again in this run. A control
+  search that always has results is run: if it is blocked too, it is a Google block (below); if it
+  works, the query is marked done (empty) and the run moves on.
 - Google block (soft block / CAPTCHA / page never loads): the blocked query is DROPPED (not tried
   again, also not on a later run of the same days). The open tabs are saved first, Edge is closed,
   1-2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py, used by every
@@ -319,6 +319,7 @@ def poll_key() -> str:
 
 s7.classify = classify
 s7.poll_key = poll_key
+s7.SOFT_BLOCK_AUTO_RELOADS = 0          # a soft-blocked query is never loaded a second time in the same run
 
 
 # =====================================================================================
@@ -635,26 +636,7 @@ class BatchedRunner(s7.Runner):
                 return
             if _orig_classify(info or {}) == "soft_block" and self.control_has_results(item):
                 self.google_answered()
-                # Google answers again: look at the query once more (the block may just have lifted)
-                s7.log("   looking at the query once more ...")
-                self.open_tab(self.first_tab)
-                self.first_tab = False
-                try:
-                    self.driver.get(item.url)
-                except TimeoutException:
-                    pass
-                status, info = s7.Runner.wait_for_results(self, item)
-                if status == "quit":
-                    raise KeyboardInterrupt
-                if status == "results":
-                    self.remember_page(item, info)
-                    self.opened.append(item)
-                    self.result[item.key] = "opened"
-                    log(f"   results page ready this time ({info.get('posts', 0)} LinkedIn links) - "
-                        f"tab {len(self.opened)} of {BATCH_TABS} in batch {self.batch_no}")
-                else:
-                    self.first_tab = self.drop_current_tab()
-                    self.mark_empty(item)
+                self.mark_empty(item, "soft block on this query - not tried again in this run")
             else:
                 kind = _orig_classify(info) if info else ""
                 self.on_block(item, kind if kind in ("soft_block", "captcha") else status)
@@ -677,11 +659,11 @@ class BatchedRunner(s7.Runner):
         if self.pending:
             self.pause_between_queries()
 
-    def mark_empty(self, item) -> None:
+    def mark_empty(self, item, why: str = "genuinely empty") -> None:
         self.state.set(item.key, "empty")
         self.result[item.key] = "empty"
         self.remember_page(item, {"posts": 0, "next": False})
-        s7.log("   genuinely empty" + ("" if item.page == 1 else f" (page {item.page})")
+        s7.log(f"   {why}" + ("" if item.page == 1 else f" (page {item.page})")
                + " - later pages for this query will be skipped")
 
     def run(self) -> None:
