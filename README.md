@@ -32,6 +32,7 @@ From address: `jainsandeep729@gmail.com`
 | `07_Automated_Search_Launcher\` | `RUN_07A_Setup_Browser.bat` (once), `RUN_07B_Run_Daily_Searches.bat`, `RUN_07T_Test_4_Cards.bat` | Opens every job-role search (pages 1–3) in Edge; you click SingleFile "Save all tabs"; pages go to the project root |
 | `09_Split_Title_Search_Launcher\` | `RUN_09B_Run_Split_Title_Searches.bat`, `RUN_09T_Test_AI_Titles.bat` | Same as Script 7, but one query per job title |
 | `10_Split_Title_Hiring_Batched_Launcher\` | `RUN_10B_Run_Split_Title_Hiring_Batched.bat`, `RUN_10N_Overnight_Unattended.bat`, `RUN_10T_Test_AI_Titles.bat` | One query per job title **and** hiring word, 8 tabs per batch, watchdog, overnight mode |
+| `11_Overnight_Sequence\` | `RUN_11_Overnight_Script10_then_2_then_3.bat` | The whole night unattended: Script 10 overnight, then Script 2, then Script 3 |
 
 Shared code: `shared/common.py`
 
@@ -201,6 +202,20 @@ Progress is saved per page in `run_state.json` (saved / empty / dropped), so no 
 If the whole run is cut off (Q, power cut, PC restart), the start date is kept in `session.json`. The next start of any `RUN_10` launcher, even on a later day, carries on with the **same dates** and skips everything already done. When the run finishes, `session.json` is removed and the next start is a normal new run. Add `--reset` to abandon an unfinished run.
 
 Logs: `10_Split_Title_Hiring_Batched_Launcher\logs\run_<start date>.log` and `watchdog_<start date>.log`.
+
+### Script 11 — the whole night in one launcher
+
+`11_Overnight_Sequence\RUN_11_Overnight_Script10_then_2_then_3.bat` runs, with nobody at the PC:
+
+1. **Script 10 overnight** (same as `RUN_10N`, with its watchdog): searches and saves, about 4½–6 hours.
+2. **Script 2** (with its watchdog): imports the new pages and **sends** up to 10 applications.
+3. **Script 3** (with its watchdog): reads the posts without an email and **sends** up to 10 applications.
+
+The emails go out as soon as Script 10 has finished. Scripts 2 and 3 run even if Script 10 ended early, on whatever was saved. The PC is kept awake until the end; Ctrl+C stops the whole sequence. Arguments are passed on to Script 10 (e.g. `--force`). `--dry-run` shows Script 10's plan (no browser) and only lists the Script 2 / 3 commands; nothing is sent.
+
+Before you leave: switch on SingleFile auto-save in the automation Edge (see Script 10 overnight above).
+
+Logs: `11_Overnight_Sequence\logs\sequence_<date>.log` (summary), plus each script's own log.
 
 ### When the days are recorded
 
