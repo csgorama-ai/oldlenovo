@@ -175,6 +175,8 @@ Pacing is slower and more irregular than an attended run, because the whole nigh
 | Tabs per batch | 8 | 6 |
 | Between batches | 2–4 min | 4–7 min, plus a 10–20 min break after every 8 batches |
 | After a Google block | 1–2 min, then a new session | 3–5 min, then a new session |
+| After a CAPTCHA | 15–25 min, then 30–45, then 45–60 | 25–40 min, then 45–70, then 80–110 |
+| After Google has pushed back | 20–40 s between queries, 4 tabs per batch, 4–7 min between batches | 45–90 s between queries, 3 tabs per batch, 8–14 min between batches |
 
 An overnight Script 10 run takes roughly 5½–6½ hours (about 124 queries, 160–200 pages). Started at 9 pm, it normally finishes around 3 am.
 
@@ -182,9 +184,9 @@ Before you leave it: in the automation Edge, right-click the SingleFile button >
 
 What it handles by itself:
 
-- **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, it is handled as a Google block (next point), so a CAPTCHA never holds the run up for more than 2 minutes.
-- **"No results" / soft block page:** the query is **not reloaded or tried again** in this run (some queries are skipped on purpose). A control search that always has results tells whether Google is blocking: if the control search works, the query is marked done and the run moves on; if it is blocked too, it is a Google block (next point).
-- **Google block** (soft block, CAPTCHA, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a 1–2 minute rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row bring a 10–15 minute break, then 20–30, then 40–60. Blocked non-stop for 3 hours: the run stops.
+- **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, the query is dropped, Edge is closed, and Google is left alone: overnight **25–40 minutes**, then **45–70**, then **80–110** if the CAPTCHA is still there. After a CAPTCHA, the rest of that window uses the slower pace in the table above. Overnight, blocked non-stop for **6 hours**: the run stops.
+- **"No results" / soft block page:** the query is **not reloaded or tried again** in this run (some queries are skipped on purpose). A control search that always has results tells whether Google is blocking: if the control search works, the query is marked done and the run moves on; if it is blocked too, it is a Google block (next point). A control search that worked is not repeated for 15 minutes. **3 first pages in a row with no results** are treated as an early warning: open tabs are saved and closed, a 8–12 minute rest (overnight 12–20), and the slower pace is used for the rest of that window.
+- **Google block** (soft block, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a 1–2 minute rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row bring a 10–15 minute break, then 20–30, then 40–60. Blocked non-stop for 3 hours: the run stops.
 - **Internet down:** waits up to 3 hours for it to come back.
 - **Edge crash, hang or refusing to close:** Edge is restarted (killed if needed) and the query is tried again.
 - **Google consent page:** dismissed.

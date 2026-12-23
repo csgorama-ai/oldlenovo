@@ -33,6 +33,9 @@ What it does by itself (every mode):
   RUN_10 launcher) starts a new session that carries on with the NEXT query. 3 blocks in a row ->
   10-15 min break, then 20-30, then 40-60 (counted in block_state.json across sessions).
   Blocked for 3 hours without a result -> stop.
+- CAPTCHA: Google is blocking this connection, so Edge stays closed and Google is left alone for a
+  long quiet time (overnight 25-40 min, then 45-70, then 80-110). After a CAPTCHA, or after several
+  page-1 "no results" pages in a row, the rest of this window runs at a slower pace.
 - Internet down: waits for it to come back (up to 3 hours), then carries on.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
@@ -92,6 +95,22 @@ OVERNIGHT_LONG_BREAK_EVERY = 8          # after every 8th batch ...
 OVERNIGHT_LONG_BREAK = (600, 1200)      # ... a 10-20 min break
 OVERNIGHT_SOFT_BLOCK_COOLDOWN = (60, 120)
 OVERNIGHT_RESTART_REST = (180, 300)     # 3-5 min after a block, before the new session
+# A CAPTCHA is a block on this connection. Coming back after a few minutes usually meets it again,
+# so Google is left alone. Each further CAPTCHA in a row waits longer.
+CAPTCHA_QUIET = ((15 * 60, 25 * 60), (30 * 60, 45 * 60), (45 * 60, 60 * 60))
+OVERNIGHT_CAPTCHA_QUIET = ((25 * 60, 40 * 60), (45 * 60, 70 * 60), (80 * 60, 110 * 60))
+OVERNIGHT_GIVE_UP_BLOCKED = 6 * 3600
+# After a CAPTCHA, or a run of empty first pages, the rest of this window is slower.
+SLOW_QUERY_GAP = (20, 40)
+SLOW_BATCH_TABS = 4
+SLOW_BATCH_GAP = (240, 420)
+OVERNIGHT_SLOW_QUERY_GAP = (45, 90)
+OVERNIGHT_SLOW_BATCH_TABS = 3
+OVERNIGHT_SLOW_BATCH_GAP = (480, 840)
+EMPTY_STREAK_WARN = 3           # page-1 "no results" in a row -> Google may be starting to push back
+EMPTY_STREAK_REST = (8 * 60, 12 * 60)
+OVERNIGHT_EMPTY_STREAK_REST = (12 * 60, 20 * 60)
+CONTROL_REUSE = 15 * 60         # a control search that just worked is not repeated for this long
 BATCH_SET = False               # --batch N given
 
 OTHER_RUN_SCRIPTS = ("run_search_and_save.py", "run_split_title_search.py", "run_split_title_hiring_batched.py")
@@ -117,7 +136,8 @@ BLOCK_FILE = HERE / "block_state.json"
 
 def load_block_state(window_key: str) -> dict:
     """Block counters survive the quit-and-start-again after a Google block."""
-    fresh = {"window": window_key, "streak": 0, "long_breaks": 0, "blocked_since": None, "hits": {}}
+    fresh = {"window": window_key, "streak": 0, "long_breaks": 0, "blocked_since": None, "hits": {},
+             "captcha_streak": 0, "quiet_until": None, "slow": False}
     try:
         data = json.loads(BLOCK_FILE.read_text(encoding="utf-8"))
         if data.get("window") == window_key:
@@ -459,10 +479,31 @@ class BatchedRunner(s7.Runner):
         s7.log(f"   internet is back after {(time.time() - start) / 60:.0f} min")
         time.sleep(10)
 
+    def batch_limit(self) -> int:
+        if getattr(self, "bs", {}).get("slow"):
+            slow = OVERNIGHT_SLOW_BATCH_TABS if OVERNIGHT else SLOW_BATCH_TABS
+            return min(BATCH_TABS, slow)
+        return BATCH_TABS
+
+    def slow_down(self, why: str) -> None:
+        if self.bs.get("slow"):
+            return
+        self.bs["slow"] = True
+        save_block_state(self.bs)
+        gap = OVERNIGHT_SLOW_QUERY_GAP if OVERNIGHT else SLOW_QUERY_GAP
+        batch_gap = OVERNIGHT_SLOW_BATCH_GAP if OVERNIGHT else SLOW_BATCH_GAP
+        s7.log(f"   slower pace for the rest of this window ({why}): {gap[0]}-{gap[1]} s between queries, "
+               f"{self.batch_limit()} tabs per batch, {batch_gap[0] // 60}-{batch_gap[1] // 60} min between batches")
+
     def pause_between_queries(self) -> None:
         lo, hi = s7.SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
-        pause = random.uniform(lo, hi)
         why = " (cooldown after soft block)" if self.saw_soft_block else ""
+        if self.bs.get("slow"):
+            slow_lo, slow_hi = OVERNIGHT_SLOW_QUERY_GAP if OVERNIGHT else SLOW_QUERY_GAP
+            if slow_hi > hi:
+                lo, hi = slow_lo, slow_hi
+                why = " (slower pace after Google pushed back)"
+        pause = random.uniform(lo, hi)
         s7.log(f"   pause {pause:.0f}s{why}")
         end = time.time() + pause
         while time.time() < end:
@@ -503,11 +544,16 @@ class BatchedRunner(s7.Runner):
     # ---- outcomes ------------------------------------------------------------------------------------------
     def google_answered(self) -> None:
         bs = self.bs
-        if bs["streak"] or bs["long_breaks"] or bs["blocked_since"]:
+        if bs["streak"] or bs["long_breaks"] or bs["blocked_since"] or bs.get("captcha_streak") or bs.get("quiet_until"):
             bs["streak"], bs["long_breaks"], bs["blocked_since"] = 0, 0, None
+            bs["captcha_streak"], bs["quiet_until"] = 0, None
             save_block_state(bs)
 
     def control_has_results(self, item) -> bool:
+        self._control_captcha = False
+        if time.time() - getattr(self, "_control_ok_at", 0.0) < CONTROL_REUSE:
+            s7.log("   'no results' - the control search answered a few minutes ago, so Google is answering")
+            return True
         s7.log("   'no results' - checking with a search that always has results ...")
         self.open_tab(self.first_tab)
         self.first_tab = False
@@ -521,9 +567,25 @@ class BatchedRunner(s7.Runner):
         if status == "quit":
             raise KeyboardInterrupt
         ok = status == "results"
+        if ok:
+            self._control_ok_at = time.time()
+        self._control_captcha = _orig_classify(info or {}) == "captcha"
         s7.log("   the control search has results -> Google is answering" if ok
                else "   the control search is blocked too -> Google is blocking")
         return ok
+
+    def captcha_quiet_span(self) -> tuple[float, float]:
+        steps = OVERNIGHT_CAPTCHA_QUIET if OVERNIGHT else CAPTCHA_QUIET
+        n = max(1, int(self.bs.get("captcha_streak") or 1))
+        return steps[min(n, len(steps)) - 1]
+
+    def quiet_until_google_calms(self) -> None:
+        """Leave Google alone until quiet_until. Edge is closed while this waits."""
+        until = float(self.bs.get("quiet_until") or 0)
+        left = until - time.time()
+        if left <= 0:
+            return
+        self.rest_between_batches((left, left), "with Google left alone (CAPTCHA)")
 
     def on_block(self, item, why: str) -> None:
         """Save the open tabs, close Edge, rest, then quit; the watchdog starts the script again and it
@@ -532,18 +594,29 @@ class BatchedRunner(s7.Runner):
         bs = self.bs
         bs["streak"] += 1
         bs["blocked_since"] = bs["blocked_since"] or time.time()
+        captcha = why == "captcha"
+        if captcha:
+            bs["captcha_streak"] = int(bs.get("captcha_streak") or 0) + 1
+            span = self.captcha_quiet_span()
+            bs["quiet_until"] = time.time() + random.uniform(*span)
+            bs["slow"] = True
         save_block_state(bs)
         self.state.set(item.key, "blocked")
         self.result[item.key] = "blocked"
         log(f"   Google block ({why}) - this query is dropped (not tried again). "
             "Saving the open tabs, then a new session carries on with the next query")
         self.save_open_batch("before quitting")
-        if time.time() - bs["blocked_since"] > GIVE_UP_BLOCKED:
-            log(f"!!! Google has been blocking for over {GIVE_UP_BLOCKED // 3600} hours - stopping")
+        give_up = OVERNIGHT_GIVE_UP_BLOCKED if OVERNIGHT else GIVE_UP_BLOCKED
+        if time.time() - bs["blocked_since"] > give_up:
+            log(f"!!! Google has been blocking for over {give_up // 3600} hours - stopping")
             BLOCK_FILE.unlink(missing_ok=True)
             raise StopRun
         self.close_browser()
-        if bs["streak"] >= BLOCK_STREAK:
+        if captcha:
+            left = max(0.0, float(bs["quiet_until"]) - time.time())
+            self.rest_between_batches((left, left),
+                                      f"with Google left alone (CAPTCHA {bs['captcha_streak']} in a row)")
+        elif bs["streak"] >= BLOCK_STREAK:
             bs["long_breaks"] += 1
             f = min(2 ** (bs["long_breaks"] - 1), 4)
             streak, bs["streak"] = bs["streak"], 0
@@ -617,16 +690,19 @@ class BatchedRunner(s7.Runner):
 
         if status == "results":
             self.google_answered()
+            if item.page == 1:
+                self.empty_streak = 0
             self.remember_page(item, info)
             self.opened.append(item)
             self.result[item.key] = "opened"
             log(f"   results page ready ({info.get('posts', 0)} LinkedIn links"
-                f"{', has Next' if info.get('next') else ''}) - tab {len(self.opened)} of {BATCH_TABS} "
+                f"{', has Next' if info.get('next') else ''}) - tab {len(self.opened)} of {self.batch_limit()} "
                 f"in batch {self.batch_no}")
         elif status == "empty":
             self.google_answered()
             self.mark_empty(item)
             self.first_tab = self.drop_current_tab()
+            self.note_empty(item)
         else:
             self.first_tab = self.drop_current_tab()
             if info and is_net_error(info) or not internet_ok():
@@ -637,12 +713,31 @@ class BatchedRunner(s7.Runner):
             if _orig_classify(info or {}) == "soft_block" and self.control_has_results(item):
                 self.google_answered()
                 self.mark_empty(item, "soft block on this query - not tried again in this run")
+                self.note_empty(item)
             else:
                 kind = _orig_classify(info) if info else ""
+                if getattr(self, "_control_captcha", False):
+                    kind = "captcha"
+                    self._control_captcha = False
                 self.on_block(item, kind if kind in ("soft_block", "captcha") else status)
                 return
 
-        if len(self.opened) >= BATCH_TABS:
+        if self.empty_streak >= EMPTY_STREAK_WARN:
+            self.empty_streak = 0
+            self.slow_down(f"{EMPTY_STREAK_WARN} first pages in a row had no results")
+            if self.opened:
+                all_failed = not self.save_open_batch()
+                self.close_batch_tabs()
+                log(f"   batch {self.batch_no - 1} tabs closed")
+                self.first_tab = True
+                if all_failed:
+                    self.restart_browser()
+            if self.pending:
+                span = OVERNIGHT_EMPTY_STREAK_REST if OVERNIGHT else EMPTY_STREAK_REST
+                self.rest_between_batches(span, "- several first pages in a row had no results")
+            return
+
+        if len(self.opened) >= self.batch_limit():
             all_failed = not self.save_open_batch()
             self.close_batch_tabs()
             log(f"   batch {self.batch_no - 1} tabs closed")
@@ -654,10 +749,19 @@ class BatchedRunner(s7.Runner):
                 if OVERNIGHT and done % OVERNIGHT_LONG_BREAK_EVERY == 0:
                     self.rest_between_batches(OVERNIGHT_LONG_BREAK, f"- a longer break after {done} batches")
                 else:
-                    self.rest_between_batches(BATCH_GAP)
+                    gap = BATCH_GAP
+                    if self.bs.get("slow"):
+                        slow_gap = OVERNIGHT_SLOW_BATCH_GAP if OVERNIGHT else SLOW_BATCH_GAP
+                        gap = (max(gap[0], slow_gap[0]), max(gap[1], slow_gap[1]))
+                    self.rest_between_batches(gap)
             return
         if self.pending:
             self.pause_between_queries()
+
+    def note_empty(self, item) -> None:
+        """Count first pages in a row with no results. Later pages running out is normal."""
+        if item.page == 1:
+            self.empty_streak = getattr(self, "empty_streak", 0) + 1
 
     def mark_empty(self, item, why: str = "genuinely empty") -> None:
         self.state.set(item.key, "empty")
@@ -672,7 +776,8 @@ class BatchedRunner(s7.Runner):
         log = s7.log
         self.first_tab, self.opened, self.batch_no, self.step = True, [], 1, 0
         self.retried, self.save_retried = set(), set()
-        self.errors, self.empty_batches = 0, 0
+        self.errors, self.empty_batches, self.empty_streak = 0, 0, 0
+        self._control_ok_at = 0.0
         self.bs = load_block_state(self.state.window_key)
         self.blocked = {i.card for i in self.items if self.state.done.get(i.key) == "blocked"}
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty", "blocked")]
@@ -680,9 +785,14 @@ class BatchedRunner(s7.Runner):
             "session of this window")
         if self.bs["streak"]:
             log(f"New session after a Google block ({self.bs['streak']} block(s) in a row so far)")
-        log(f"Tabs are saved in batches of {BATCH_TABS}.")
+        if self.bs.get("slow"):
+            log(f"Slower pace: Google pushed back earlier in this window. "
+                f"Tabs are saved in batches of {self.batch_limit()}.")
+        else:
+            log(f"Tabs are saved in batches of {BATCH_TABS}.")
         if todo:
             self.close_old_tabs()
+            self.quiet_until_google_calms()
         self.pending = list(todo)
         while True:
             while self.pending:
