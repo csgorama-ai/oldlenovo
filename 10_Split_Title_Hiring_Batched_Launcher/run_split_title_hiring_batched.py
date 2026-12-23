@@ -33,8 +33,8 @@ What it does by itself (every mode):
   RUN_10 launcher) starts a new session that carries on with the NEXT query. 3 blocks in a row ->
   10-15 min break, then 20-30, then 40-60 (counted in block_state.json across sessions).
   Blocked for 3 hours without a result -> stop.
-- CAPTCHA: Google is blocking this connection, so Edge stays closed and Google is left alone for a
-  long quiet time (overnight 25-40 min, then 45-70, then 80-110). After a CAPTCHA, or after several
+- CAPTCHA: the query is dropped, Edge is closed, and the next session waits at most 10 minutes.
+  The wait does not grow when the CAPTCHA comes back. After a CAPTCHA, or after several
   page-1 "no results" pages in a row, the rest of this window runs at a slower pace.
 - Internet down: waits for it to come back (up to 3 hours), then carries on.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
@@ -95,10 +95,8 @@ OVERNIGHT_LONG_BREAK_EVERY = 8          # after every 8th batch ...
 OVERNIGHT_LONG_BREAK = (600, 1200)      # ... a 10-20 min break
 OVERNIGHT_SOFT_BLOCK_COOLDOWN = (60, 120)
 OVERNIGHT_RESTART_REST = (180, 300)     # 3-5 min after a block, before the new session
-# A CAPTCHA is a block on this connection. Coming back after a few minutes usually meets it again,
-# so Google is left alone. Each further CAPTCHA in a row waits longer.
-CAPTCHA_QUIET = ((15 * 60, 25 * 60), (30 * 60, 45 * 60), (45 * 60, 60 * 60))
-OVERNIGHT_CAPTCHA_QUIET = ((25 * 60, 40 * 60), (45 * 60, 70 * 60), (80 * 60, 110 * 60))
+# After a CAPTCHA the next session waits this long, never longer. A later CAPTCHA waits the same.
+CAPTCHA_QUIET = 10 * 60
 OVERNIGHT_GIVE_UP_BLOCKED = 6 * 3600
 # After a CAPTCHA, or a run of empty first pages, the rest of this window is slower.
 SLOW_QUERY_GAP = (20, 40)
@@ -574,10 +572,8 @@ class BatchedRunner(s7.Runner):
                else "   the control search is blocked too -> Google is blocking")
         return ok
 
-    def captcha_quiet_span(self) -> tuple[float, float]:
-        steps = OVERNIGHT_CAPTCHA_QUIET if OVERNIGHT else CAPTCHA_QUIET
-        n = max(1, int(self.bs.get("captcha_streak") or 1))
-        return steps[min(n, len(steps)) - 1]
+    def captcha_quiet_seconds(self) -> float:
+        return float(CAPTCHA_QUIET)
 
     def quiet_until_google_calms(self) -> None:
         """Leave Google alone until quiet_until. Edge is closed while this waits."""
@@ -585,7 +581,8 @@ class BatchedRunner(s7.Runner):
         left = until - time.time()
         if left <= 0:
             return
-        self.rest_between_batches((left, left), "with Google left alone (CAPTCHA)")
+        self.rest_between_batches((min(left, CAPTCHA_QUIET), min(left, CAPTCHA_QUIET)),
+                                  "after a CAPTCHA (at most 10 min)")
 
     def on_block(self, item, why: str) -> None:
         """Save the open tabs, close Edge, rest, then quit; the watchdog starts the script again and it
@@ -597,8 +594,7 @@ class BatchedRunner(s7.Runner):
         captcha = why == "captcha"
         if captcha:
             bs["captcha_streak"] = int(bs.get("captcha_streak") or 0) + 1
-            span = self.captcha_quiet_span()
-            bs["quiet_until"] = time.time() + random.uniform(*span)
+            bs["quiet_until"] = time.time() + self.captcha_quiet_seconds()
             bs["slow"] = True
         save_block_state(bs)
         self.state.set(item.key, "blocked")
@@ -614,8 +610,7 @@ class BatchedRunner(s7.Runner):
         self.close_browser()
         if captcha:
             left = max(0.0, float(bs["quiet_until"]) - time.time())
-            self.rest_between_batches((left, left),
-                                      f"with Google left alone (CAPTCHA {bs['captcha_streak']} in a row)")
+            self.rest_between_batches((left, left), "after a CAPTCHA (at most 10 min)")
         elif bs["streak"] >= BLOCK_STREAK:
             bs["long_breaks"] += 1
             f = min(2 ** (bs["long_breaks"] - 1), 4)
