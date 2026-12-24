@@ -6,6 +6,7 @@ import json
 import os
 import re
 import smtplib
+import socket
 import sqlite3
 import time
 import uuid
@@ -76,6 +77,34 @@ def ensure_dirs() -> None:
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def internet_ok() -> bool:
+    """True when this PC can open a connection. Google is tried first, then a public DNS address."""
+    for host in ("www.google.com", "1.1.1.1"):
+        try:
+            with socket.create_connection((host, 443), timeout=5):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def wait_for_internet(log=print, stop=None) -> None:
+    """Pause until the internet is back. Logs once a minute so a watchdog does not treat the wait as a hang."""
+    if internet_ok():
+        return
+    log("the internet is down - waiting for it to come back")
+    start = last = time.time()
+    while not internet_ok():
+        if stop and stop():
+            raise KeyboardInterrupt
+        if time.time() - last >= 60:
+            last = time.time()
+            log(f"still no internet ({(time.time() - start) / 60:.0f} min)")
+        time.sleep(5)
+    log(f"internet is back after {(time.time() - start) / 60:.0f} min")
+    time.sleep(5)
 
 
 def connect_db() -> sqlite3.Connection:
@@ -673,27 +702,35 @@ def send_pending_cycle(
                     print(f"    skipped (non-IT): {reason[:160]}")
                 continue
 
-        try:
-            if dry_run:
-                print("    dry-run: would send (IT-relevant)")
-                sent += 1
-            else:
-                send_application_email(row, app_password)  # type: ignore[arg-type]
+        while True:
+            try:
+                if dry_run:
+                    print("    dry-run: would send (IT-relevant)")
+                    sent += 1
+                else:
+                    wait_for_internet(print)
+                    send_application_email(row, app_password)  # type: ignore[arg-type]
+                    conn.execute(
+                        "UPDATE email_queue SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?",
+                        (now_iso(), row["id"]),
+                    )
+                    conn.commit()
+                    sent += 1
+                    print("    sent")
+                break
+            except Exception as exc:  # noqa: BLE001 - record and continue cycle
+                if not dry_run and not internet_ok():
+                    print("    internet down during send - waiting, then trying this email again")
+                    wait_for_internet(print)
+                    continue
+                failed += 1
                 conn.execute(
-                    "UPDATE email_queue SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?",
-                    (now_iso(), row["id"]),
+                    "UPDATE email_queue SET status = 'failed', error = ? WHERE id = ?",
+                    (str(exc)[:500], row["id"]),
                 )
                 conn.commit()
-                sent += 1
-                print("    sent")
-        except Exception as exc:  # noqa: BLE001 - record and continue cycle
-            failed += 1
-            conn.execute(
-                "UPDATE email_queue SET status = 'failed', error = ? WHERE id = ?",
-                (str(exc)[:500], row["id"]),
-            )
-            conn.commit()
-            print(f"    FAILED: {exc}")
+                print(f"    FAILED: {exc}")
+                break
 
         if sent < limit and not dry_run:
             print(f"    cooling down {cooldown_seconds}s...")

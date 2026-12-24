@@ -8,7 +8,8 @@ Starts run_split_title_hiring_batched.py as a child process and keeps an eye on 
 - Script 10 crashed (or stopped after too many errors): started again.
 - Google block: Script 10 saves its tabs, closes Edge, rests and quits with exit code 5; it is started
   again at once and carries on with the next query (the blocked one is dropped).
-- Finished, Q pressed, or stopped on purpose (auto-save off, blocked / offline too long): not restarted.
+- Finished, Q pressed, or stopped on purpose (auto-save off, blocked too long): not restarted.
+  Internet down does not stop Script 10: it waits and carries on with the same query.
 A restarted Script 10 resumes from its run_state.json, so finished pages are not searched again.
 The start date is pinned (--today), so a restart after midnight searches the same days.
 

@@ -36,7 +36,8 @@ What it does by itself (every mode):
 - CAPTCHA: the query is dropped, Edge is closed, and the next session waits 2 minutes.
   After a CAPTCHA, or after several page-1 "no results" pages in a row, the rest of this window
   runs at a slower pace.
-- Internet down: waits for it to come back (up to 3 hours), then carries on.
+- Internet down: pauses, keeps the current query, and carries on with that same query when the
+  internet comes back. The query is not dropped.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
 - Google consent page: dismissed automatically.
@@ -53,7 +54,6 @@ import json
 import os
 import random
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -71,6 +71,11 @@ s7 = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = s7
 spec.loader.exec_module(s7)
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from shared.common import internet_ok as _internet_ok  # noqa: E402
+from shared.common import wait_for_internet as wait_for_internet_shared  # noqa: E402
+
 s7.STATE_FILE = HERE / "run_state.json"
 s7.LOG_DIR = HERE / "logs"
 s7.REJECTED = HERE / "rejected"
@@ -81,7 +86,6 @@ BLOCK_STREAK = 3                # this many blocks in a row still waits the same
 BLOCK_REST = (120, 120)         # Google-block wait; never longer than 2 minutes
 RESTART_REST = (120, 120)       # rest after a block restarted the browser
 GIVE_UP_BLOCKED = 3 * 3600      # blocked this long without a single result -> stop
-OFFLINE_GIVE_UP = 3 * 3600      # internet down this long -> stop
 MAX_ERRORS_IN_A_ROW = 6         # unexpected errors in a row -> stop
 OVERNIGHT_WAIT = 180            # --overnight: seconds to wait for a page to load / for a batch's files
 CAPTCHA_WAIT = 120              # --overnight: a CAPTCHA beeps 4 times; not ticked in this time -> Google block
@@ -231,13 +235,7 @@ def console_key() -> str:
 
 
 def internet_ok() -> bool:
-    for host in ("www.google.com", "1.1.1.1"):
-        try:
-            with socket.create_connection((host, 443), timeout=5):
-                return True
-        except OSError:
-            pass
-    return False
+    return _internet_ok()
 
 
 def is_net_error(info: dict) -> bool:
@@ -459,23 +457,7 @@ class BatchedRunner(s7.Runner):
             time.sleep(1)
 
     def wait_for_internet(self) -> None:
-        if internet_ok():
-            return
-        s7.log("   the internet is down - waiting for it to come back")
-        start, last = time.time(), time.time()
-        while not internet_ok():
-            if time.time() - start > OFFLINE_GIVE_UP:
-                s7.log(f"!!! no internet for {OFFLINE_GIVE_UP // 3600} hours - stopping")
-                raise StopRun
-            if time.time() - last > 300:
-                last = time.time()
-                s7.log(f"   still no internet ({(time.time() - start) / 60:.0f} min)")
-            for _ in range(30):
-                if console_key() == "q":
-                    raise KeyboardInterrupt
-                time.sleep(1)
-        s7.log(f"   internet is back after {(time.time() - start) / 60:.0f} min")
-        time.sleep(10)
+        wait_for_internet_shared(s7.log, stop=lambda: console_key() == "q")
 
     def batch_limit(self) -> int:
         if getattr(self, "bs", {}).get("slow"):
@@ -565,6 +547,10 @@ class BatchedRunner(s7.Runner):
         if status == "quit":
             raise KeyboardInterrupt
         ok = status == "results"
+        if not ok and not internet_ok():
+            s7.log("   the control search did not load because the internet is down")
+            self.wait_for_internet()
+            return self.control_has_results(item)
         if ok:
             self._control_ok_at = time.time()
         self._control_captcha = _orig_classify(info or {}) == "captcha"
@@ -670,6 +656,7 @@ class BatchedRunner(s7.Runner):
             self.remember_page(item, {"posts": 0, "next": False})
             return
         log(f"{tag} {item.card} - page {item.page}")
+        self.wait_for_internet()
         self.open_tab(self.first_tab)
         self.first_tab = False
         from selenium.common.exceptions import TimeoutException
@@ -698,9 +685,13 @@ class BatchedRunner(s7.Runner):
             self.note_empty(item)
         else:
             self.first_tab = self.drop_current_tab()
-            if info and is_net_error(info) or not internet_ok():
-                log("   the page did not load (network problem)")
+            if not internet_ok():
+                log("   the internet is down - waiting, then trying this same query again")
                 self.wait_for_internet()
+                self.pending.insert(0, item)
+                return
+            if info and is_net_error(info):
+                log("   the page did not load (network problem)")
                 self.retry_or_skip(item, "network")
                 return
             if _orig_classify(info or {}) == "soft_block" and self.control_has_results(item):

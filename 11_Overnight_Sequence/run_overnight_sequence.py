@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 LOG_DIR = HERE / "logs"
 PY = sys.executable
+sys.path.insert(0, str(ROOT))
+from shared.common import wait_for_internet  # noqa: E402
 
 
 def keep_pc_awake() -> None:
@@ -75,6 +77,8 @@ def main() -> int:
                 say("    " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
                 continue
             say(f"=== step {n} of {len(steps)}: {name} ===")
+            if not dry:
+                wait_for_internet(say)
             start = time.time()
             code = subprocess.run(cmd, cwd=ROOT).returncode
             mins = (time.time() - start) / 60

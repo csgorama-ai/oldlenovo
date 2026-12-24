@@ -32,6 +32,7 @@ from shared.common import (  # noqa: E402
     connect_db,
     daily_scrape_path,
     extract_emails,
+    internet_ok,
     list_linkedin_post_html_files,
     mark_scrape_day,
     now_iso,
@@ -42,6 +43,7 @@ from shared.common import (  # noqa: E402
     send_limit_left,
     send_pending_cycle,
     sent_count,
+    wait_for_internet,
 )
 
 SOURCE = "linkedin_scrape"
@@ -196,7 +198,16 @@ def scrape_posts_to_daily_file(
             raise RuntimeError("tab crashed (Edge error page: out of memory)")
         return text
 
+    def page_offline(text: str) -> bool:
+        low = (text or "").lower()
+        return any(m in low for m in (
+            "can't reach this page", "can’t reach this page", "no internet",
+            "err_internet_disconnected", "err_name_not_resolved", "err_connection",
+            "dns_probe", "err_network_changed", "err_timed_out",
+        ))
+
     print(f"Launching Edge InPrivate for {len(posts)} post(s)...")
+    wait_for_internet(print)
     driver = start_edge()
     since_start = 0
     try:
@@ -207,13 +218,28 @@ def scrape_posts_to_daily_file(
                 print(f"    (fresh Edge after {RESTART_EVERY} posts, to keep memory low)")
                 driver, since_start = restart_edge(driver), 0
             body_text = ""
-            for attempt in (1, 2):
+            attempt = 0
+            while True:
+                wait_for_internet(print)
+                attempt += 1
                 try:
                     body_text = read_post(driver, url)
+                    if page_offline(body_text) and not internet_ok():
+                        print("    internet down while reading the post - waiting, then reading it again")
+                        wait_for_internet(print)
+                        driver, since_start = restart_edge(driver), 0
+                        attempt = 0
+                        continue
                     opened += 1
                     since_start += 1
                     break
                 except Exception as exc:  # noqa: BLE001
+                    if not internet_ok():
+                        print("    internet down - waiting, then reading this post again")
+                        wait_for_internet(print)
+                        driver, since_start = restart_edge(driver), 0
+                        attempt = 0
+                        continue
                     lost = browser_lost(exc)
                     if lost:
                         print(f"    Edge crashed ({short_error(exc)}) - starting a fresh Edge")
