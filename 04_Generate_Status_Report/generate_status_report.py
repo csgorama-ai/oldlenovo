@@ -271,7 +271,7 @@ def _time_kind(line: str) -> str | None:
 
     Saves and 'min left' lines happen during a pause or rest, so they do not end it.
     """
-    if " min left" in line or "saved ->" in line or "still waiting for:" in line:
+    if " min left" in line or "saved ->" in line or "still waiting for:" in line or ">>> PROGRESS " in line:
         return None
     if "rest cut short" in line or "internet is usable again" in line:
         return "search"

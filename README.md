@@ -166,6 +166,8 @@ Useful flags (all three): `--dry-run`, `--only "AI Program Manager"`, `--no-reco
 3. Waits until every file of the batch has arrived, closes those tabs.
 4. Rests a random **2–4 minutes**, then opens the next 8.
 
+The terminal prints a line that is easy to spot: `>>> PROGRESS 14%   52 of 372 pages done, 320 left`. It appears at the start, before each query, during each rest, and at the end. The percentage is pages finished in this window (saved, empty, skipped, or dropped).
+
 ### Script 10 — overnight, unattended (`RUN_10N_Overnight_Unattended.bat`)
 
 Pacing is slower and more irregular than an attended run, because the whole night is available:

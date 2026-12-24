@@ -441,6 +441,7 @@ class BatchedRunner(s7.Runner):
         """Random break. Late files are still picked up. [G] go now, [Q] quit -
         typed in this console window only, so typing elsewhere during the break is safe."""
         gap = random.uniform(*span)
+        self.log_progress()
         s7.log(f"   resting {gap / 60:.1f} min {why}   "
                "(in this window: [G] go now   [Q] quit)")
         end, last = time.time() + gap, time.time()
@@ -455,6 +456,7 @@ class BatchedRunner(s7.Runner):
             if time.time() - last >= 60:
                 last = time.time()
                 s7.log(f"   {(end - time.time()) / 60:.1f} min left")
+                self.log_progress()
             time.sleep(1)
 
     def wait_for_internet(self) -> None:
@@ -640,9 +642,20 @@ class BatchedRunner(s7.Runner):
         self.retry_or_skip(item, "error")
 
     # ---- one query -----------------------------------------------------------------------------------------
+    def log_progress(self) -> None:
+        """One terminal line that is easy to spot: >>> PROGRESS 14%"""
+        total = len(getattr(self, "items", []) or [])
+        done_states = ("saved", "n/a", "empty", "blocked")
+        done = 0
+        if total:
+            done = sum(1 for item in self.items if self.state.done.get(item.key) in done_states)
+        pct = 100 if total and done >= total else ((done * 100) // total if total else 0)
+        s7.log(f">>> PROGRESS {pct}%   {done} of {total} pages done, {max(0, total - done)} left")
+
     def process(self, item) -> None:
         log = s7.log
         self.step += 1
+        self.log_progress()
         tag = f"[{self.step}, {len(self.pending)} left]"
         if item.card in self.blocked:
             if self.state.done.get(item.key) is None and any(
@@ -770,6 +783,7 @@ class BatchedRunner(s7.Runner):
         todo = [i for i in self.items if self.state.done.get(i.key) not in ("saved", "n/a", "empty", "blocked")]
         log(f"{len(todo)} page(s) to do, {len(self.items) - len(todo)} already done or dropped in an earlier "
             "session of this window")
+        self.log_progress()
         if self.bs["streak"]:
             log(f"New session after a Google block ({self.bs['streak']} block(s) in a row so far)")
         if self.bs.get("slow"):
@@ -814,6 +828,7 @@ class BatchedRunner(s7.Runner):
                 break
         time.sleep(3)
         self.scan()
+        self.log_progress()
         BLOCK_FILE.unlink(missing_ok=True)
 
 
