@@ -106,8 +106,8 @@ OVERNIGHT_SLOW_QUERY_GAP = (45, 90)
 OVERNIGHT_SLOW_BATCH_TABS = 3
 OVERNIGHT_SLOW_BATCH_GAP = (480, 840)
 EMPTY_STREAK_WARN = 3           # page-1 "no results" in a row -> Google may be starting to push back
-EMPTY_STREAK_REST = (5 * 60, 5 * 60)
-OVERNIGHT_EMPTY_STREAK_REST = (5 * 60, 5 * 60)
+EMPTY_STREAK_REST = (2 * 60, 2 * 60)
+OVERNIGHT_EMPTY_STREAK_REST = (2 * 60, 2 * 60)
 CONTROL_REUSE = 15 * 60         # a control search that just worked is not repeated for this long
 BATCH_SET = False               # --batch N given
 
