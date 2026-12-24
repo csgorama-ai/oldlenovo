@@ -129,7 +129,7 @@ python 03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\scrape_linkedin_posts_mi
 - Launcher: `04_Generate_Status_Report\RUN_04_Generate_LinkedIn_Recruitment_Status_Report_HTML.bat`
 - Writes `data/reports/status_report_YYYY-MM-DD_HH-MM-SS.html`
 - Also updates `data/reports/status_report_latest.html`
-- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, and Script 1 runs
+- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, Script 1 runs, and Script 10 queries that failed on a CAPTCHA, a hard block, or a soft block
 - Opens the report in Edge unless you pass `--no-open`
 
 ```bat
@@ -174,8 +174,8 @@ Pacing is slower and more irregular than an attended run, because the whole nigh
 | Between queries | 8–20 s | 20–45 s |
 | Tabs per batch | 8 | 6 |
 | Between batches | 2–4 min | 4–7 min, plus a 10–20 min break after every 8 batches |
-| After a Google block | 1–2 min, then a new session | 3–5 min, then a new session |
-| After a CAPTCHA | at most 10 min, the same each time | at most 10 min, the same each time |
+| After a Google block | 2 min, then a new session | 2 min, then a new session |
+| After a CAPTCHA | 2 min, the same each time | 2 min, the same each time |
 | After Google has pushed back | 20–40 s between queries, 4 tabs per batch, 4–7 min between batches | 45–90 s between queries, 3 tabs per batch, 8–14 min between batches |
 
 An overnight Script 10 run takes roughly 5½–6½ hours (about 124 queries, 160–200 pages). Started at 9 pm, it normally finishes around 3 am.
@@ -184,9 +184,9 @@ Before you leave it: in the automation Edge, right-click the SingleFile button >
 
 What it handles by itself:
 
-- **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, the query is dropped, Edge is closed, and the next session waits **at most 10 minutes**. A later CAPTCHA waits the same 10 minutes; the wait does not grow. After a CAPTCHA, the rest of that window uses the slower pace in the table above. Overnight, blocked non-stop for **6 hours**: the run stops.
+- **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, the query is dropped, Edge is closed, and the next session waits **2 minutes**. A later CAPTCHA waits the same 2 minutes; the wait does not grow. After a CAPTCHA, the rest of that window uses the slower pace in the table above. Overnight, blocked non-stop for **6 hours**: the run stops.
 - **"No results" / soft block page:** the query is **not reloaded or tried again** in this run (some queries are skipped on purpose). A control search that always has results tells whether Google is blocking: if the control search works, the query is marked done and the run moves on; if it is blocked too, it is a Google block (next point). A control search that worked is not repeated for 15 minutes. **3 first pages in a row with no results** are treated as an early warning: open tabs are saved and closed, a **2-minute** gap, and the slower pace is used for the rest of that window.
-- **Google block** (soft block, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a 1–2 minute rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row bring a 10–15 minute break, then 20–30, then 40–60. Blocked non-stop for 3 hours: the run stops.
+- **Google block** (soft block, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a **2-minute** rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row still wait 2 minutes. Every Google-block wait is 2 minutes. Blocked non-stop for 3 hours: the run stops.
 - **Internet down:** waits up to 3 hours for it to come back.
 - **Edge crash, hang or refusing to close:** Edge is restarted (killed if needed) and the query is tried again.
 - **Google consent page:** dismissed.

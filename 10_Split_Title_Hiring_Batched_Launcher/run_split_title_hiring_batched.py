@@ -21,7 +21,7 @@ saves each tab as it loads; no beeps except 4 for a CAPTCHA (tick it within 2 mi
 dropped as a Google block and the run carries on); short save waits; the end question is answered by
 itself (finished: mark the days covered; stopped early: do not). Slower, more irregular pacing
 (the whole night is available): 20-45 s between queries, 6 tabs per batch, 4-7 min between batches,
-a 10-20 min break after every 8 batches, 3-5 min rest after a block.
+a 10-20 min break after every 8 batches, 2 min rest after a block.
 
 What it does by itself (every mode):
 - "No results" / soft block page: the query is NOT reloaded or tried again in this run. A control
@@ -29,13 +29,13 @@ What it does by itself (every mode):
   works, the query is marked done (empty) and the run moves on.
 - Google block (soft block / CAPTCHA / page never loads): the blocked query is DROPPED (not tried
   again, also not on a later run of the same days). The open tabs are saved first, Edge is closed,
-  1-2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py, used by every
-  RUN_10 launcher) starts a new session that carries on with the NEXT query. 3 blocks in a row ->
-  10-15 min break, then 20-30, then 40-60 (counted in block_state.json across sessions).
+  a 2 minute rest, then the script QUITS (exit code 5) and the watchdog (watchdog_10.py, used by every
+  RUN_10 launcher) starts a new session that carries on with the NEXT query. Every Google-block wait
+  is 2 minutes; it does not grow when the block continues.
   Blocked for 3 hours without a result -> stop.
-- CAPTCHA: the query is dropped, Edge is closed, and the next session waits at most 10 minutes.
-  The wait does not grow when the CAPTCHA comes back. After a CAPTCHA, or after several
-  page-1 "no results" pages in a row, the rest of this window runs at a slower pace.
+- CAPTCHA: the query is dropped, Edge is closed, and the next session waits 2 minutes.
+  After a CAPTCHA, or after several page-1 "no results" pages in a row, the rest of this window
+  runs at a slower pace.
 - Internet down: waits for it to come back (up to 3 hours), then carries on.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
@@ -77,9 +77,9 @@ s7.REJECTED = HERE / "rejected"
 
 BATCH_TABS = 8
 BATCH_GAP = (120, 240)          # seconds of rest between batches (random), so the pattern looks human
-BLOCK_STREAK = 3                # this many blocks in a row -> long break
-BLOCK_REST = (600, 900)         # first long break; doubles each time (max x4) while Google keeps blocking
-RESTART_REST = (60, 120)        # rest after a block restarted the browser
+BLOCK_STREAK = 3                # this many blocks in a row still waits the same 2 minutes
+BLOCK_REST = (120, 120)         # Google-block wait; never longer than 2 minutes
+RESTART_REST = (120, 120)       # rest after a block restarted the browser
 GIVE_UP_BLOCKED = 3 * 3600      # blocked this long without a single result -> stop
 OFFLINE_GIVE_UP = 3 * 3600      # internet down this long -> stop
 MAX_ERRORS_IN_A_ROW = 6         # unexpected errors in a row -> stop
@@ -93,10 +93,10 @@ OVERNIGHT_QUERY_GAP = (20, 45)  # seconds between queries (attended: Script 7's 
 OVERNIGHT_BATCH_GAP = (240, 420)        # 4-7 min between batches
 OVERNIGHT_LONG_BREAK_EVERY = 8          # after every 8th batch ...
 OVERNIGHT_LONG_BREAK = (600, 1200)      # ... a 10-20 min break
-OVERNIGHT_SOFT_BLOCK_COOLDOWN = (60, 120)
-OVERNIGHT_RESTART_REST = (180, 300)     # 3-5 min after a block, before the new session
-# After a CAPTCHA the next session waits this long, never longer. A later CAPTCHA waits the same.
-CAPTCHA_QUIET = 10 * 60
+OVERNIGHT_SOFT_BLOCK_COOLDOWN = (120, 120)
+OVERNIGHT_RESTART_REST = (120, 120)     # 2 min after a block, before the new session
+# After a CAPTCHA the next session waits this long. A later CAPTCHA waits the same.
+CAPTCHA_QUIET = 2 * 60
 OVERNIGHT_GIVE_UP_BLOCKED = 6 * 3600
 # After a CAPTCHA, or a run of empty first pages, the rest of this window is slower.
 SLOW_QUERY_GAP = (20, 40)
@@ -582,7 +582,7 @@ class BatchedRunner(s7.Runner):
         if left <= 0:
             return
         self.rest_between_batches((min(left, CAPTCHA_QUIET), min(left, CAPTCHA_QUIET)),
-                                  "after a CAPTCHA (at most 10 min)")
+                                  "after a CAPTCHA (2 min)")
 
     def on_block(self, item, why: str) -> None:
         """Save the open tabs, close Edge, rest, then quit; the watchdog starts the script again and it
@@ -610,14 +610,12 @@ class BatchedRunner(s7.Runner):
         self.close_browser()
         if captcha:
             left = max(0.0, float(bs["quiet_until"]) - time.time())
-            self.rest_between_batches((left, left), "after a CAPTCHA (at most 10 min)")
+            self.rest_between_batches((left, left), "after a CAPTCHA (2 min)")
         elif bs["streak"] >= BLOCK_STREAK:
-            bs["long_breaks"] += 1
-            f = min(2 ** (bs["long_breaks"] - 1), 4)
-            streak, bs["streak"] = bs["streak"], 0
+            streak = bs["streak"]
+            bs["streak"] = 0
             save_block_state(bs)
-            self.rest_between_batches((BLOCK_REST[0] * f, BLOCK_REST[1] * f),
-                                      f"- {streak} blocks in a row (Google is pushing back)")
+            self.rest_between_batches(BLOCK_REST, f"- {streak} blocks in a row (2 min)")
         else:
             self.rest_between_batches(RESTART_REST, "before starting again")
         log(">>> quitting now - a new session starts with the next query")
