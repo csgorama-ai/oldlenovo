@@ -36,8 +36,8 @@ What it does by itself (every mode):
 - CAPTCHA: the query is dropped, Edge is closed, and the next session waits 2 minutes.
   After a CAPTCHA, or after several page-1 "no results" pages in a row, the rest of this window
   runs at a slower pace.
-- Internet down: pauses, keeps the current query, and carries on with that same query when the
-  internet comes back. The query is not dropped.
+- Internet down or dead slow (under 128 kbps): pauses, keeps the current query, and carries on
+  with that same query when the speed recovers. The query is not dropped.
 - Edge crashes / hangs / will not close: Edge of the automation profile is restarted (killed if
   needed); the query is tried again. Many errors in a row -> stop.
 - Google consent page: dismissed automatically.
@@ -686,7 +686,7 @@ class BatchedRunner(s7.Runner):
         else:
             self.first_tab = self.drop_current_tab()
             if not internet_ok():
-                log("   the internet is down - waiting, then trying this same query again")
+                log("   the internet is down or too slow - waiting, then trying this same query again")
                 self.wait_for_internet()
                 self.pending.insert(0, item)
                 return

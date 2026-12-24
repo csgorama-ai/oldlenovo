@@ -9,6 +9,7 @@ import smtplib
 import socket
 import sqlite3
 import time
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -79,7 +80,15 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def internet_ok() -> bool:
+# After a mobile daily limit, the link often stays up at about 64 kbps. Pause below 128 kbps.
+SPEED_MIN_BYTES_PER_SEC = 16 * 1024
+SPEED_TEST_BYTES = 32 * 1024
+SPEED_TEST_TIMEOUT = 8
+SPEED_OK_CACHE = 180
+_speed_cache = {"at": 0.0, "ok": True, "bps": 0.0, "why": ""}
+
+
+def connection_up() -> bool:
     """True when this PC can open a connection. Google is tried first, then a public DNS address."""
     for host in ("www.google.com", "1.1.1.1"):
         try:
@@ -90,20 +99,70 @@ def internet_ok() -> bool:
     return False
 
 
+def _measure_download() -> tuple[bool, float, str]:
+    """Download 32 KB and return (fast enough, bytes/sec, reason)."""
+    url = f"https://speed.cloudflare.com/__down?bytes={SPEED_TEST_BYTES}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    started = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=SPEED_TEST_TIMEOUT) as resp:
+            got = 0
+            while got < SPEED_TEST_BYTES:
+                chunk = resp.read(8192)
+                if not chunk:
+                    break
+                got += len(chunk)
+    except Exception as exc:  # noqa: BLE001
+        elapsed = max(time.time() - started, 0.001)
+        if connection_up():
+            return False, 0.0, f"speed test did not finish ({type(exc).__name__})"
+        return False, 0.0, "internet down"
+    elapsed = max(time.time() - started, 0.001)
+    bps = got / elapsed
+    if got < SPEED_TEST_BYTES // 2:
+        return False, bps, "speed test returned too little data"
+    if bps < SPEED_MIN_BYTES_PER_SEC:
+        return False, bps, "too slow"
+    return True, bps, ""
+
+
+def internet_ok() -> bool:
+    """True when the connection is up and not dead slow. A good result is reused for 3 minutes."""
+    now = time.time()
+    if not connection_up():
+        _speed_cache.update(at=now, ok=False, bps=0.0, why="internet down")
+        return False
+    if _speed_cache["ok"] and now - _speed_cache["at"] < SPEED_OK_CACHE:
+        return True
+    ok, bps, why = _measure_download()
+    _speed_cache.update(at=now, ok=ok, bps=bps, why=why)
+    return ok
+
+
+def internet_pause_reason() -> str:
+    if _speed_cache["why"] == "too slow" or (_speed_cache["bps"] and not _speed_cache["ok"]):
+        kbps = _speed_cache["bps"] * 8 / 1000
+        return f"internet is too slow ({kbps:.0f} kbps) - waiting for a usable speed"
+    if not connection_up():
+        return "the internet is down - waiting for it to come back"
+    return "the internet is down or too slow - waiting for it to recover"
+
+
 def wait_for_internet(log=print, stop=None) -> None:
-    """Pause until the internet is back. Logs once a minute so a watchdog does not treat the wait as a hang."""
+    """Pause until the internet is up and faster than 128 kbps. Logs once a minute."""
     if internet_ok():
         return
-    log("the internet is down - waiting for it to come back")
+    log(internet_pause_reason())
     start = last = time.time()
     while not internet_ok():
         if stop and stop():
             raise KeyboardInterrupt
         if time.time() - last >= 60:
             last = time.time()
-            log(f"still no internet ({(time.time() - start) / 60:.0f} min)")
-        time.sleep(5)
-    log(f"internet is back after {(time.time() - start) / 60:.0f} min")
+            log(f"still waiting for the internet ({(time.time() - start) / 60:.0f} min)")
+        time.sleep(15)
+    kbps = _speed_cache["bps"] * 8 / 1000
+    log(f"internet is usable again after {(time.time() - start) / 60:.0f} min ({kbps:.0f} kbps)")
     time.sleep(5)
 
 

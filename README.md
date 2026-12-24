@@ -50,7 +50,7 @@ The Script 2 and 3 launchers run the script under `shared\watchdog.py`. If the s
 - **Script 3** skips posts already read today and queues each post's emails as soon as it is read. Posts whose read failed (for example Edge ran out of memory) are tried again, even if their HTML page has been archived. A crashed Edge tab is replaced by a fresh Edge on the spot, and Edge is restarted every 10 posts to keep memory low.
 - **Script 2** skips HTML files already imported.
 - **Both** never send an address twice. The 10-per-run limit counts across restarts: a run that sent 4 before a restart sends at most 6 more.
-- **Internet down:** Scripts 2 and 3 pause, keep the current email or LinkedIn post, and carry on with that same item when the internet comes back. A send that failed only because the internet was down is not marked failed.
+- **Internet down or dead slow:** Scripts 2 and 3 pause when the connection is down or slower than **128 kbps**. They keep the current email or LinkedIn post, and carry on with that same item when the speed recovers. A send that failed only because the internet was down or too slow is not marked failed. The speed check downloads 32 KB and reuses a good result for 3 minutes.
 
 Logs: `data\logs\Script_2_<date>.log` and `data\logs\Script_3_<date>.log`.
 
@@ -188,7 +188,7 @@ What it handles by itself:
 - **CAPTCHA ("I'm not a robot"):** **4 beeps**, the only beeps of an overnight run. Tick the box in the automation Edge within **2 minutes** and the run carries on with that query. If nobody ticks it, the query is dropped, Edge is closed, and the next session waits **2 minutes**. A later CAPTCHA waits the same 2 minutes; the wait does not grow. After a CAPTCHA, the rest of that window uses the slower pace in the table above. Overnight, blocked non-stop for **6 hours**: the run stops.
 - **"No results" / soft block page:** the query is **not reloaded or tried again** in this run (some queries are skipped on purpose). A control search that always has results tells whether Google is blocking: if the control search works, the query is marked done and the run moves on; if it is blocked too, it is a Google block (next point). A control search that worked is not repeated for 15 minutes. **3 first pages in a row with no results** are treated as an early warning: open tabs are saved and closed, a **2-minute** gap, and the slower pace is used for the rest of that window.
 - **Google block** (soft block, page never loads): the blocked query is **dropped** (never tried again for these days). The open tabs are saved first, Edge is closed, a **2-minute** rest, then a new session opens a new Edge and carries on with the **next** query. 3 blocks in a row still wait 2 minutes. Every Google-block wait is 2 minutes. Blocked non-stop for 3 hours: the run stops.
-- **Internet down:** pauses and keeps the current query. When the internet comes back, that same query is tried again. The query is not dropped, and the wait does not stop after 3 hours.
+- **Internet down or dead slow:** pauses when the connection is down or slower than **128 kbps**, and keeps the current query. When the speed recovers, that same query is tried again. The query is not dropped, and the wait does not stop after 3 hours.
 - **Edge crash, hang or refusing to close:** Edge is restarted (killed if needed) and the query is tried again.
 - **Google consent page:** dismissed.
 - **Script 7, 9 or another Script 10 still running:** waits until it has finished.
@@ -214,7 +214,7 @@ Logs: `10_Split_Title_Hiring_Batched_Launcher\logs\run_<start date>.log` and `wa
 2. **Script 2** (with its watchdog): imports the new pages and **sends** up to 10 applications.
 3. **Script 3** (with its watchdog): reads the posts without an email and **sends** up to 10 applications.
 
-The emails go out as soon as Script 10 has finished. Scripts 2 and 3 run even if Script 10 ended early, on whatever was saved. If the internet is down before a step starts, Script 11 waits and starts that step when the internet comes back. The PC is kept awake until the end; Ctrl+C stops the whole sequence. Arguments are passed on to Script 10 (e.g. `--force`). `--dry-run` shows Script 10's plan (no browser) and only lists the Script 2 / 3 commands; nothing is sent.
+The emails go out as soon as Script 10 has finished. Scripts 2 and 3 run even if Script 10 ended early, on whatever was saved. If the internet is down or slower than 128 kbps before a step starts, Script 11 waits and starts that step when the speed recovers. The PC is kept awake until the end; Ctrl+C stops the whole sequence. Arguments are passed on to Script 10 (e.g. `--force`). `--dry-run` shows Script 10's plan (no browser) and only lists the Script 2 / 3 commands; nothing is sent.
 
 Before you leave: switch on SingleFile auto-save in the automation Edge (see Script 10 overnight above).
 
