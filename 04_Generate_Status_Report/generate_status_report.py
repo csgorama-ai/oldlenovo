@@ -147,18 +147,35 @@ def latest_script10_log() -> Path | None:
     return max(logs, key=lambda p: p.stat().st_mtime)
 
 
-def script10_block_failures() -> tuple[Path | None, list[list[str]], dict[str, int]]:
-    """Queries in the latest Script 10 log that failed on a CAPTCHA, hard block, or soft block."""
+def current_cycle_lines(lines: list[str]) -> tuple[list[str], str]:
+    """Keep the latest Script 10 cycle. A Google-block restart reprints Days to search and is not a new cycle."""
+    start = 0
+    started = ""
+    for i, line in enumerate(lines):
+        if "Days to search:" not in line:
+            continue
+        nearby = lines[i:i + 15]
+        if any("New session after a Google block" in item for item in nearby):
+            continue
+        start = i
+        started = line.split("Days to search:", 1)[-1].strip()
+    return lines[start:], started
+
+
+def script10_block_failures() -> tuple[Path | None, list[list[str]], dict[str, int], str]:
+    """Queries in the current Script 10 cycle that failed on a CAPTCHA, hard block, or soft block."""
     counts = {"captcha": 0, "hard": 0, "soft": 0, "dropped": 0}
     rows: list[list[str]] = []
     log_path = latest_script10_log()
     if log_path is None:
-        return None, rows, counts
+        return None, rows, counts, ""
     current = ""
+    cycle = ""
     try:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return log_path, rows, counts
+        return log_path, rows, counts, ""
+    lines, cycle = current_cycle_lines(lines)
     for line in lines:
         query = QUERY_LINE.match(line)
         if query:
@@ -187,7 +204,7 @@ def script10_block_failures() -> tuple[Path | None, list[list[str]], dict[str, i
         if "soft block on this query" in line:
             counts["soft"] += 1
             rows.append([esc(current or "unknown query"), "Soft block", esc(line[:8])])
-    return log_path, rows, counts
+    return log_path, rows, counts, cycle
 
 
 def build_report(conn) -> str:
@@ -202,7 +219,7 @@ def build_report(conn) -> str:
     sent_today = _count_sent_today(conn, today_iso)
     skipped_today = _count_status_today(conn, "skipped", today_iso)
     failed_today = _count_status_today(conn, "failed", today_iso)
-    block_log, block_rows, block_counts = script10_block_failures()
+    block_log, block_rows, block_counts, block_cycle = script10_block_failures()
     block_total = block_counts["captcha"] + block_counts["hard"] + block_counts["soft"]
 
     # Today's activity by source (not lifetime totals)
@@ -407,6 +424,7 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
   <div class="card"><div class="n">{esc(block_counts["captcha"])}</div><div class="l">CAPTCHA failures</div></div>
   <div class="card"><div class="n">{esc(block_counts["hard"])}</div><div class="l">Hard-block failures</div></div>
   <div class="card"><div class="n">{esc(block_counts["soft"])}</div><div class="l">Soft-block failures</div></div>
+  <div class="card"><div class="n">{esc(block_counts["captcha"] + block_counts["hard"])}</div><div class="l">Hard blocks this cycle</div></div>
 </section>
 
 <h2>1. Current 5-day search window</h2>
@@ -445,8 +463,9 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
     "No scrape recorded for today.",
 )}
 
-<h2>6. Script 10 queries that failed on a Google block</h2>
-<p class="sub">From the latest Script 10 log{(" (" + esc(block_log.name) + ")") if block_log else ""}.
+<h2>6. Google blocks in this Script 10 cycle</h2>
+<p class="sub">Current cycle{(" — " + esc(block_cycle)) if block_cycle else ""}{(" (" + esc(block_log.name) + ")") if block_log else ""}.
+Soft blocks: {esc(block_counts["soft"])}. Hard blocks: {esc(block_counts["captcha"] + block_counts["hard"])} ({esc(block_counts["captcha"])} CAPTCHA, {esc(block_counts["hard"])} other hard block).
 CAPTCHA is Google's "I'm not a robot" page. A hard block is a Google block where the control search was blocked too, or the page never loaded.
 A soft block is a query that came back with no results while the control search still worked.
 {esc(block_total)} quer{"y" if block_total == 1 else "ies"} failed.

@@ -130,7 +130,7 @@ python 03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\scrape_linkedin_posts_mi
 - Launcher: `04_Generate_Status_Report\RUN_04_Generate_LinkedIn_Recruitment_Status_Report_HTML.bat`
 - Writes `data/reports/status_report_YYYY-MM-DD_HH-MM-SS.html`
 - Also updates `data/reports/status_report_latest.html`
-- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, Script 1 runs, and Script 10 queries that failed on a CAPTCHA, a hard block, or a soft block
+- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, Script 1 runs, and the current Script 10 cycle's soft blocks and hard blocks. A CAPTCHA counts as a hard block. A Google-block restart stays inside the same cycle.
 - Opens the report in Edge unless you pass `--no-open`
 
 ```bat
