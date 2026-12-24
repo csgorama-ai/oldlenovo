@@ -130,7 +130,7 @@ python 03_Scrape_LinkedIn_Posts_Missing_Email_Then_Send\scrape_linkedin_posts_mi
 - Launcher: `04_Generate_Status_Report\RUN_04_Generate_LinkedIn_Recruitment_Status_Report_HTML.bat`
 - Writes `data/reports/status_report_YYYY-MM-DD_HH-MM-SS.html`
 - Also updates `data/reports/status_report_latest.html`
-- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, Script 1 runs, and the current Script 10 cycle's soft blocks and hard blocks. A CAPTCHA counts as a hard block. A Google-block restart stays inside the same cycle.
+- Includes summary cards plus tables for: 5-day window coverage, email queue by source, email detail, processed HTML files, scrape days, Script 1 runs, the current Script 10 cycle's time taken with a breakup, and that cycle's soft blocks and hard blocks. A CAPTCHA counts as a hard block. A Google-block restart, or a watchdog restart that resumes saved pages, stays inside the same cycle. The time breakup covers searching and saving, pauses between queries, soft-block cooldowns, rests between batches, CAPTCHA waits, Google-block rests, and internet waits. If Script 11 was used, the report also lists how long each overnight step took.
 - Opens the report in Edge unless you pass `--no-open`
 
 ```bat
@@ -174,12 +174,12 @@ Pacing is slower and more irregular than an attended run, because the whole nigh
 | --- | --- | --- |
 | Between queries | 8–20 s | 20–45 s |
 | Tabs per batch | 8 | 6 |
-| Between batches | 2–4 min | 4–7 min, plus a 10–20 min break after every 8 batches |
+| Between batches | 2–4 min | 4 min |
 | After a Google block | 2 min, then a new session | 2 min, then a new session |
 | After a CAPTCHA | 2 min, the same each time | 2 min, the same each time |
-| After Google has pushed back | 20–40 s between queries, 4 tabs per batch, 4–7 min between batches | 45–90 s between queries, 3 tabs per batch, 8–14 min between batches |
+| After Google has pushed back | 20–40 s between queries, 4 tabs per batch, 4–7 min between batches | 45–90 s between queries, 3 tabs per batch, 4 min between batches |
 
-An overnight Script 10 run takes roughly 5½–6½ hours (about 124 queries, 160–200 pages). Started at 9 pm, it normally finishes around 3 am.
+An overnight Script 10 run takes roughly 4½–6 hours (about 124 queries, 160–200 pages). Started at 9 pm, it normally finishes around 2–3 am.
 
 Before you leave it: in the automation Edge, right-click the SingleFile button > **Auto-save** > all tabs. If auto-save is off, two batches in a row bring no files and the run stops.
 
@@ -210,7 +210,7 @@ Logs: `10_Split_Title_Hiring_Batched_Launcher\logs\run_<start date>.log` and `wa
 
 `11_Overnight_Sequence\RUN_11_Overnight_Script10_then_2_then_3.bat` runs, with nobody at the PC:
 
-1. **Script 10 overnight** (same as `RUN_10N`, with its watchdog): searches and saves, about 4½–6 hours.
+1. **Script 10 overnight** (same as `RUN_10N`, with its watchdog): searches and saves, about 4½–6 hours. The status report shows the time taken and a breakup.
 2. **Script 2** (with its watchdog): imports the new pages and **sends** up to 10 applications.
 3. **Script 3** (with its watchdog): reads the posts without an email and **sends** up to 10 applications.
 

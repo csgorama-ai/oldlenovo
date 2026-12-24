@@ -9,6 +9,7 @@ Each query has ONE job title and ONE hiring word; the CV clause stays as in Scri
 That is ~3x the tabs of Script 9, so they are not all opened at once: after every 8 result tabs
 (--batch N) it beeps, you click SingleFile > "Save all tabs", the files are picked up, those tabs
 are closed, it rests a random 2-4 minutes (BATCH_GAP), and then the next 8 are opened.
+Overnight, that rest between batches is 4 minutes.
 
 Script 7's file is loaded unchanged; only its plan builder and its tab loop are replaced here.
 Same Edge profile, same SingleFile downloads folder, saved pages go to the project root for
@@ -94,9 +95,9 @@ OVERNIGHT = False
 # --overnight pacing: the whole night is available, so Google sees a slower, more irregular pattern
 OVERNIGHT_BATCH_TABS = 6        # unless --batch N is given
 OVERNIGHT_QUERY_GAP = (20, 45)  # seconds between queries (attended: Script 7's 8-20 s)
-OVERNIGHT_BATCH_GAP = (240, 420)        # 4-7 min between batches
+OVERNIGHT_BATCH_GAP = (240, 240)        # 4 min between batches
 OVERNIGHT_LONG_BREAK_EVERY = 8          # after every 8th batch ...
-OVERNIGHT_LONG_BREAK = (600, 1200)      # ... a 10-20 min break
+OVERNIGHT_LONG_BREAK = (240, 240)       # ... the same 4 min rest
 OVERNIGHT_SOFT_BLOCK_COOLDOWN = (120, 120)
 OVERNIGHT_RESTART_REST = (120, 120)     # 2 min after a block, before the new session
 # After a CAPTCHA the next session waits this long. A later CAPTCHA waits the same.
@@ -108,7 +109,7 @@ SLOW_BATCH_TABS = 4
 SLOW_BATCH_GAP = (240, 420)
 OVERNIGHT_SLOW_QUERY_GAP = (45, 90)
 OVERNIGHT_SLOW_BATCH_TABS = 3
-OVERNIGHT_SLOW_BATCH_GAP = (480, 840)
+OVERNIGHT_SLOW_BATCH_GAP = (240, 240)   # 4 min between batches, including after Google pushback
 EMPTY_STREAK_WARN = 3           # page-1 "no results" in a row -> Google may be starting to push back
 EMPTY_STREAK_REST = (2 * 60, 2 * 60)
 OVERNIGHT_EMPTY_STREAK_REST = (2 * 60, 2 * 60)
@@ -472,8 +473,10 @@ class BatchedRunner(s7.Runner):
         save_block_state(self.bs)
         gap = OVERNIGHT_SLOW_QUERY_GAP if OVERNIGHT else SLOW_QUERY_GAP
         batch_gap = OVERNIGHT_SLOW_BATCH_GAP if OVERNIGHT else SLOW_BATCH_GAP
+        batch_mins = (f"{batch_gap[0] // 60} min" if batch_gap[0] == batch_gap[1]
+                      else f"{batch_gap[0] // 60}-{batch_gap[1] // 60} min")
         s7.log(f"   slower pace for the rest of this window ({why}): {gap[0]}-{gap[1]} s between queries, "
-               f"{self.batch_limit()} tabs per batch, {batch_gap[0] // 60}-{batch_gap[1] // 60} min between batches")
+               f"{self.batch_limit()} tabs per batch, {batch_mins} between batches")
 
     def pause_between_queries(self) -> None:
         lo, hi = s7.SOFT_BLOCK_COOLDOWN if self.saw_soft_block else self.delay
@@ -845,10 +848,13 @@ def take_overnight_arg() -> None:
         s7.SOFT_BLOCK_COOLDOWN = OVERNIGHT_SOFT_BLOCK_COOLDOWN
         s7.log(f"OVERNIGHT mode: no beeps except {CAPTCHA_BEEPS} for a CAPTCHA (skipped after "
                f"{CAPTCHA_WAIT // 60} min), SingleFile auto-save must be ON, the end question is answered by itself.")
+        batch_mins = (f"{BATCH_GAP[0] // 60} min" if BATCH_GAP[0] == BATCH_GAP[1]
+                      else f"{BATCH_GAP[0] // 60}-{BATCH_GAP[1] // 60} min")
+        break_mins = (f"{OVERNIGHT_LONG_BREAK[0] // 60} min" if OVERNIGHT_LONG_BREAK[0] == OVERNIGHT_LONG_BREAK[1]
+                      else f"{OVERNIGHT_LONG_BREAK[0] // 60}-{OVERNIGHT_LONG_BREAK[1] // 60} min")
         s7.log(f"Overnight pacing: {OVERNIGHT_QUERY_GAP[0]}-{OVERNIGHT_QUERY_GAP[1]} s between queries, "
-               f"{BATCH_TABS} tabs per batch, {BATCH_GAP[0] // 60}-{BATCH_GAP[1] // 60} min between batches, "
-               f"{OVERNIGHT_LONG_BREAK[0] // 60}-{OVERNIGHT_LONG_BREAK[1] // 60} min break after every "
-               f"{OVERNIGHT_LONG_BREAK_EVERY} batches.")
+               f"{BATCH_TABS} tabs per batch, {batch_mins} between batches, "
+               f"{break_mins} break after every {OVERNIGHT_LONG_BREAK_EVERY} batches.")
 
 
 def take_today_arg() -> None:

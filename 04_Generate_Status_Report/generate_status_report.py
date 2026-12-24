@@ -13,7 +13,7 @@ import html
 import re
 import subprocess
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -32,8 +32,24 @@ from shared.common import (  # noqa: E402
 
 REPORTS_DIR = DATA_DIR / "reports"
 SCRIPT10_LOGS = ROOT / "10_Split_Title_Hiring_Batched_Launcher" / "logs"
+SEQUENCE_LOGS = ROOT / "11_Overnight_Sequence" / "logs"
 QUERY_LINE = re.compile(r"^\d{2}:\d{2}:\d{2}\s+\[\d+, \d+ left\]\s+(.+?)(?: - page (\d+)| page (\d+):)")
 BLOCK_LINE = re.compile(r"Google block \(([^)]+)\)")
+LOG_STAMP = re.compile(r"^(\d{2}):(\d{2}):(\d{2})\b")
+LOG_DAY = re.compile(r"run_(\d{4}-\d{2}-\d{2})\.log$")
+RESUME_LINE = re.compile(r"(\d+) already done or dropped in an earlier session")
+TIME_PARTS = (
+    ("search", "Searching and saving"),
+    ("query_pause", "Pauses between queries"),
+    ("soft_pause", "Cooldowns after a soft block"),
+    ("batch_rest", "Rests between batches"),
+    ("long_break", "Breaks after every 8 batches"),
+    ("empty_rest", "Rests after empty first pages"),
+    ("captcha", "CAPTCHA waits"),
+    ("block_rest", "Rests after a Google block"),
+    ("internet", "Internet down or too slow"),
+    ("other_wait", "Other waits"),
+)
 
 
 def esc(value) -> str:
@@ -148,7 +164,11 @@ def latest_script10_log() -> Path | None:
 
 
 def current_cycle_lines(lines: list[str]) -> tuple[list[str], str]:
-    """Keep the latest Script 10 cycle. A Google-block restart reprints Days to search and is not a new cycle."""
+    """Keep the latest Script 10 cycle.
+
+    A Google-block restart, or a watchdog restart that resumes saved pages, reprints
+    Days to search and is not a new cycle.
+    """
     start = 0
     started = ""
     for i, line in enumerate(lines):
@@ -156,6 +176,14 @@ def current_cycle_lines(lines: list[str]) -> tuple[list[str], str]:
             continue
         nearby = lines[i:i + 15]
         if any("New session after a Google block" in item for item in nearby):
+            continue
+        resumed = False
+        for item in nearby:
+            match = RESUME_LINE.search(item)
+            if match and int(match.group(1)) > 0:
+                resumed = True
+                break
+        if resumed:
             continue
         start = i
         started = line.split("Days to search:", 1)[-1].strip()
@@ -207,6 +235,184 @@ def script10_block_failures() -> tuple[Path | None, list[list[str]], dict[str, i
     return log_path, rows, counts, cycle
 
 
+def fmt_duration(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours} h {minutes} min"
+    if minutes:
+        return f"{minutes} min"
+    return f"{secs} s"
+
+
+def _log_day(log_path: Path) -> date:
+    match = LOG_DAY.search(log_path.name)
+    if match:
+        return date.fromisoformat(match.group(1))
+    return date.today()
+
+
+def _line_time(line: str, day: date, previous: datetime | None) -> datetime | None:
+    match = LOG_STAMP.match(line)
+    if not match:
+        return None
+    stamp = datetime.combine(
+        day,
+        time(int(match.group(1)), int(match.group(2)), int(match.group(3))),
+    )
+    if previous and stamp + timedelta(hours=12) < previous:
+        stamp += timedelta(days=1)
+    return stamp
+
+
+def _time_kind(line: str) -> str | None:
+    """Category that starts at this log line. None keeps the previous category.
+
+    Saves and 'min left' lines happen during a pause or rest, so they do not end it.
+    """
+    if " min left" in line or "saved ->" in line or "still waiting for:" in line:
+        return None
+    if "rest cut short" in line or "internet is usable again" in line:
+        return "search"
+    if "resting " in line:
+        if "longer break" in line:
+            return "long_break"
+        if "several first pages" in line:
+            return "empty_rest"
+        if "after a CAPTCHA" in line:
+            return "captcha"
+        if "blocks in a row" in line or "before starting again" in line:
+            return "block_rest"
+        if "before the next batch" in line:
+            return "batch_rest"
+        return "other_wait"
+    if "pause " in line and "cooldown after soft block" in line:
+        return "soft_pause"
+    if re.search(r"\bpause \d+s", line):
+        return "query_pause"
+    if "waiting (captcha)" in line or "Google CAPTCHA" in line or "CAPTCHA not ticked" in line:
+        return "captcha"
+    if (
+        "internet is down" in line
+        or "internet is too slow" in line
+        or "waiting for the internet" in line
+        or "still waiting for the internet" in line
+    ):
+        return "internet"
+    if "waiting (" in line:
+        return "other_wait"
+    if QUERY_LINE.match(line) or "results page ready" in line or "=== Batch " in line:
+        return "search"
+    if "Finished:" in line or "Days to search:" in line:
+        return "search"
+    return None
+
+
+def script10_time_breakup() -> dict:
+    """Wall-clock time of the current Script 10 cycle, split by what the log was doing."""
+    empty = {
+        "log": None,
+        "cycle": "",
+        "started": "",
+        "ended": "",
+        "running": False,
+        "total": 0.0,
+        "parts": [],
+    }
+    log_path = latest_script10_log()
+    if log_path is None:
+        return empty
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return empty
+    lines, cycle = current_cycle_lines(lines)
+    day = _log_day(log_path)
+    stamped: list[tuple[datetime, str]] = []
+    previous = None
+    finished = False
+    for line in lines:
+        stamp = _line_time(line, day, previous)
+        if stamp is None:
+            continue
+        previous = stamp
+        stamped.append((stamp, line))
+        if "Finished:" in line:
+            finished = True
+    if not stamped:
+        empty["log"] = log_path
+        empty["cycle"] = cycle
+        return empty
+
+    start = stamped[0][0]
+    last = stamped[-1][0]
+    running = (not finished) and (datetime.now() - last).total_seconds() <= 180
+    end = datetime.now() if running else last
+    if end < last:
+        end = last
+
+    totals = {key: 0.0 for key, _label in TIME_PARTS}
+    current = "search"
+    previous_stamp = start
+    for stamp, line in stamped:
+        totals[current] += max(0.0, (stamp - previous_stamp).total_seconds())
+        kind = _time_kind(line)
+        if kind is not None:
+            current = kind
+        previous_stamp = stamp
+    totals[current] += max(0.0, (end - previous_stamp).total_seconds())
+    total = max(0.0, (end - start).total_seconds())
+    parts = [(label, totals[key]) for key, label in TIME_PARTS if totals[key] >= 1]
+    return {
+        "log": log_path,
+        "cycle": cycle,
+        "started": start.strftime("%H:%M"),
+        "ended": end.strftime("%H:%M"),
+        "running": running,
+        "total": total,
+        "parts": parts,
+    }
+
+
+def overnight_time_rows() -> list[list[str]]:
+    """Script 11 step times from today's sequence log, when that launcher was used."""
+    if not SEQUENCE_LOGS.is_dir():
+        return []
+    logs = [p for p in SEQUENCE_LOGS.glob("sequence_*.log") if p.is_file()]
+    if not logs:
+        return []
+    log_path = max(logs, key=lambda p: p.stat().st_mtime)
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    start_at = 0
+    for i, line in enumerate(lines):
+        if "Overnight sequence:" in line:
+            start_at = i
+    rows: list[list[str]] = []
+    step_name = ""
+    step_started = ""
+    for line in lines[start_at:]:
+        stamp = line[:8] if LOG_STAMP.match(line) else ""
+        if "=== step " in line and ":" in line:
+            found = re.search(r"=== step \d+ of \d+:\s*(.+?)\s*===", line)
+            step_name = found.group(1).strip() if found else line.strip()
+            step_started = stamp
+            rows.append([esc(step_name), esc(step_started), "", "Running"])
+        elif "finished with exit code" in line and rows:
+            mins = ""
+            found = re.search(r"after (\d+) min", line)
+            if found:
+                mins = f"{found.group(1)} min"
+            status = "Finished" if "exit code 0" in line else "Ended"
+            rows[-1] = [esc(step_name or rows[-1][0]), esc(step_started), esc(mins), esc(status)]
+        elif "stopped by you" in line and rows and rows[-1][3] == "Running":
+            rows[-1][3] = "Stopped"
+    return rows
+
+
 def build_report(conn) -> str:
     today = date.today()
     today_iso = today.isoformat()
@@ -221,6 +427,18 @@ def build_report(conn) -> str:
     failed_today = _count_status_today(conn, "failed", today_iso)
     block_log, block_rows, block_counts, block_cycle = script10_block_failures()
     block_total = block_counts["captcha"] + block_counts["hard"] + block_counts["soft"]
+    timing = script10_time_breakup()
+    sequence_rows = overnight_time_rows()
+    time_rows = [
+        [esc(label), esc(fmt_duration(seconds)), esc(f"{(seconds / timing['total'] * 100):.0f}%" if timing["total"] else "")]
+        for label, seconds in timing["parts"]
+    ]
+    if timing["parts"]:
+        time_rows.append(["<strong>Total</strong>", f"<strong>{esc(fmt_duration(timing['total']))}</strong>", "100%"])
+    time_state = "still running" if timing["running"] else "finished or stopped"
+    time_span = ""
+    if timing["started"]:
+        time_span = f" From {timing['started']} to {timing['ended']} ({time_state})."
 
     # Today's activity by source (not lifetime totals)
     today_by_source = list(
@@ -425,6 +643,7 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
   <div class="card"><div class="n">{esc(block_counts["hard"])}</div><div class="l">Hard-block failures</div></div>
   <div class="card"><div class="n">{esc(block_counts["soft"])}</div><div class="l">Soft-block failures</div></div>
   <div class="card"><div class="n">{esc(block_counts["captcha"] + block_counts["hard"])}</div><div class="l">Hard blocks this cycle</div></div>
+  <div class="card"><div class="n">{esc(fmt_duration(timing["total"]) if timing["total"] else "—")}</div><div class="l">Script 10 time this cycle</div></div>
 </section>
 
 <h2>1. Current 5-day search window</h2>
@@ -463,7 +682,17 @@ code {{ background:#eef0f4; padding:1px 5px; border-radius:4px; font-size:12px; 
     "No scrape recorded for today.",
 )}
 
-<h2>6. Google blocks in this Script 10 cycle</h2>
+<h2>6. Time taken in this Script 10 cycle</h2>
+<p class="sub">Current cycle{(" — " + esc(timing["cycle"])) if timing["cycle"] else ""}{(" (" + esc(timing["log"].name) + ")") if timing["log"] else ""}.{esc(time_span)}
+The breakup follows the Script 10 log: searching and saving, the pauses and rests, CAPTCHA waits, Google-block rests, and time spent waiting for the internet.</p>
+{rows_to_table(
+    ["Part", "Time", "Share"],
+    time_rows,
+    "No Script 10 log for this cycle yet.",
+)}
+{("<h3>Overnight sequence</h3>" + rows_to_table(["Step", "Started", "Time", "Status"], sequence_rows)) if sequence_rows else ""}
+
+<h2>7. Google blocks in this Script 10 cycle</h2>
 <p class="sub">Current cycle{(" — " + esc(block_cycle)) if block_cycle else ""}{(" (" + esc(block_log.name) + ")") if block_log else ""}.
 Soft blocks: {esc(block_counts["soft"])}. Hard blocks: {esc(block_counts["captcha"] + block_counts["hard"])} ({esc(block_counts["captcha"])} CAPTCHA, {esc(block_counts["hard"])} other hard block).
 CAPTCHA is Google's "I'm not a robot" page. A hard block is a Google block where the control search was blocked too, or the page never loaded.
@@ -476,7 +705,7 @@ A soft block is a query that came back with no results while the control search 
     "No CAPTCHA, hard-block, or soft-block failures in the latest Script 10 log.",
 )}
 
-<h2>7. Latest Script 1 search run</h2>
+<h2>8. Latest Script 1 search run</h2>
 {rows_to_table(
     ["Created", "Run ID", "After", "Before", "Dates JSON"],
     run_rows,
