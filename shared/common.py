@@ -750,15 +750,16 @@ def send_pending_cycle(
                 if reason.lower().startswith("ai check failed"):
                     print(f"    left pending (AI unavailable): {reason[:160]}")
                     continue
+                kind = "not eligible" if reason.lower().startswith("not eligible") else "non-IT"
                 if dry_run:
-                    print(f"    dry-run: would skip (non-IT): {reason[:160]}")
+                    print(f"    dry-run: would skip ({kind}): {reason[:160]}")
                 else:
                     conn.execute(
                         "UPDATE email_queue SET status = 'skipped', error = ? WHERE id = ?",
-                        (f"non-IT: {reason}"[:500], row["id"]),
+                        (f"{kind}: {reason}"[:500], row["id"]),
                     )
                     conn.commit()
-                    print(f"    skipped (non-IT): {reason[:160]}")
+                    print(f"    skipped ({kind}): {reason[:160]}")
                 continue
 
         while True:
