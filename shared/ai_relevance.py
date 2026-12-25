@@ -50,7 +50,7 @@ _INELIGIBLE_RE = re.compile(
 def ineligible_reason(title: str, snippet: str) -> str:
     """Local check, with no DeepSeek or other AI call.
 
-    The presence of "green card" is enough to reject.
+    The presence of "green card" anywhere in the job post is enough to reject.
     """
     text = f"{title or ''}\n{snippet or ''}"
     if re.search(r"green[\s-]*cards?", text, re.I):

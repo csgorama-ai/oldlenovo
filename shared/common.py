@@ -599,6 +599,48 @@ def send_limit_left(conn: sqlite3.Connection, source: str, limit: int) -> int:
     return max(0, limit - done)
 
 
+_SCRAPED_POSTS: dict[str, str] | None = None
+
+
+def _post_url_key(url: str) -> str:
+    return (url or "").split("#")[0].strip()
+
+
+def scraped_post_text(post_url: str) -> str:
+    """Full scraped LinkedIn post for this URL, from every day file."""
+    global _SCRAPED_POSTS
+    key = _post_url_key(post_url)
+    if not key:
+        return ""
+    if _SCRAPED_POSTS is None:
+        found: dict[str, str] = {}
+        if SCRAPED_DIR.is_dir():
+            for path in SCRAPED_DIR.glob("linkedin_posts_*.txt"):
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                for block in text.split("=" * 80):
+                    if "URL:" not in block:
+                        continue
+                    url = ""
+                    for line in block.splitlines():
+                        if line.startswith("URL:"):
+                            url = _post_url_key(line[4:].strip())
+                            break
+                    if url:
+                        found[url] = block
+        _SCRAPED_POSTS = found
+    return _SCRAPED_POSTS.get(key, "")
+
+
+def full_job_post_text(row: sqlite3.Row) -> str:
+    """Title, saved snippet, and the full scraped post when that post has been read."""
+    parts = [
+        row["title"] or "",
+        row["snippet"] or "",
+        scraped_post_text(row["post_url"] or ""),
+    ]
+    return "\n".join(part for part in parts if part)
+
+
 def fetch_pending(
     conn: sqlite3.Connection,
     *,
@@ -742,7 +784,7 @@ def send_pending_cycle(
         if relevance_filter:
             is_relevant, reason = classify_it_relevance(
                 row["title"] or "",
-                row["snippet"] or "",
+                full_job_post_text(row),
             )
             if not is_relevant:
                 skipped += 1

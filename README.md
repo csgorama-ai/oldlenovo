@@ -50,7 +50,7 @@ The Script 2 and 3 launchers run the script under `shared\watchdog.py`. If the s
 - **Script 3** skips posts already read today and queues each post's emails as soon as it is read. Posts whose read failed (for example Edge ran out of memory) are tried again, even if their HTML page has been archived. A crashed Edge tab is replaced by a fresh Edge on the spot, and Edge is restarted every 10 posts to keep memory low.
 - **Script 2** skips HTML files already imported.
 - **Both** never send an address twice. The 10-per-run limit counts across restarts: a run that sent 4 before a restart sends at most 6 more.
-- **Not eligible:** Scripts 2 and 3 skip a post that mentions a green card. The presence of "green card" is enough, and this check does not call DeepSeek. A post that requires US citizenship or GC-EAD is skipped the same way. Those roles are not applied to.
+- **Not eligible:** Scripts 2 and 3 skip a post if "green card" appears anywhere in the job post, not only in the title. The check reads the title, the saved snippet, and the full scraped post when Script 3 has read it. It does not call DeepSeek. A post that requires US citizenship or GC-EAD is skipped the same way. Those roles are not applied to.
 - **Internet down or dead slow:** Scripts 2 and 3 pause when the connection is down or slower than **128 kbps**. They keep the current email or LinkedIn post, and carry on with that same item when the speed recovers. A send that failed only because the internet was down or too slow is not marked failed. The speed check downloads 32 KB and reuses a good result for 3 minutes.
 
 Logs: `data\logs\Script_2_<date>.log` and `data\logs\Script_3_<date>.log`.

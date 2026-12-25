@@ -267,7 +267,7 @@ def scrape_posts_to_daily_file(
             row = {
                 "url": url,
                 "title": post.get("title") or "",
-                "snippet": (body_text or "")[:500],
+                "snippet": body_text or "",
                 "source_file": post.get("source_file") or "",
                 "emails": emails,
                 "full_text": body_text,
@@ -295,7 +295,7 @@ def queue_from_extracted(conn, extracted: list[dict], cycle_date: str) -> int:
                 source_file=item.get("source_file") or "",
                 post_url=item.get("url") or "",
                 title=item.get("title") or "",
-                snippet=item.get("snippet") or "",
+                snippet=item.get("full_text") or item.get("snippet") or "",
                 cycle_date=cycle_date,
             ):
                 queued += 1
@@ -340,7 +340,7 @@ def requeue_from_daily_file_if_needed(conn, out_path: Path, cycle_date: str, *, 
                 source_file=source_file,
                 post_url=url,
                 title=title,
-                snippet=body[:500],
+                snippet=body,
                 cycle_date=cycle_date,
             ):
                 queued += 1
