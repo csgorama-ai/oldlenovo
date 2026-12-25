@@ -51,10 +51,13 @@ def ineligible_reason(title: str, snippet: str) -> str:
     """Local check, with no DeepSeek or other AI call.
 
     The presence of "green card" anywhere in the job post is enough to reject.
+    The word SAP anywhere in the job post is enough to reject.
     """
     text = f"{title or ''}\n{snippet or ''}"
     if re.search(r"green[\s-]*cards?", text, re.I):
         return "not eligible: green card is mentioned"
+    if re.search(r"\bSAP\b", text, re.I):
+        return "not eligible: SAP is mentioned"
     if _INELIGIBLE_RE.search(text):
         return "not eligible: requires US citizenship, a green card, or GC-EAD"
     return ""
@@ -68,7 +71,7 @@ def classify_it_relevance(
     *,
     log_fn: Optional[Callable[[str], None]] = print,
 ) -> tuple[bool, str]:
-    """Return (is_relevant, reason). A green-card mention is rejected locally, with no AI call.
+    """Return (is_relevant, reason). A green-card or SAP mention is rejected locally, with no AI call.
 
     Otherwise uses NVIDIA NIM first; DeepSeek on failure.
     """
