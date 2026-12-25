@@ -311,7 +311,7 @@ def extract_emails(text: str) -> list[str]:
     for match in EMAIL_RE.findall(text or ""):
         # Strip trailing punctuation often glued in snippets
         cleaned = fix_email_ending(match.rstrip(".,;:)"))
-        if not cleaned:
+        if not cleaned or cleaned.startswith("."):
             continue
         norm = cleaned.lower()
         if is_noise_email(cleaned) or norm in seen:
@@ -631,6 +631,46 @@ def scraped_post_text(post_url: str) -> str:
     return _SCRAPED_POSTS.get(key, "")
 
 
+_POST_END_MARKERS = (
+    "add a comment",
+    "to view or add a comment",
+    "more relevant posts",
+    "more from this author",
+)
+
+
+def main_post_text(text: str) -> str:
+    """Keep the post itself. Drop comments and other posts that LinkedIn shows underneath."""
+    raw = text or ""
+    low = raw.lower()
+    cut = len(raw)
+    for marker in _POST_END_MARKERS:
+        found = low.find(marker)
+        if 0 <= found < cut:
+            cut = found
+    return raw[:cut]
+
+
+def emails_in_post(title: str, snippet: str, scraped: str = "") -> list[str]:
+    """Unique email IDs in the post title and body, not in comments or neighbouring posts."""
+    blob = "\n".join(
+        part for part in (title or "", main_post_text(snippet or ""), main_post_text(scraped or "")) if part
+    )
+    found: list[str] = []
+    seen: set[str] = set()
+    for email in extract_emails(blob):
+        norm = email.lower().lstrip(".")
+        if norm in seen:
+            continue
+        seen.add(norm)
+        found.append(email)
+    return found
+
+
+def post_has_too_many_emails(title: str, snippet: str, scraped: str = "") -> bool:
+    return len(emails_in_post(title, snippet, scraped)) > 2
+
+
 def full_job_post_text(row: sqlite3.Row) -> str:
     """Title, saved snippet, and the full scraped post when that post has been read."""
     parts = [
@@ -782,6 +822,20 @@ def send_pending_cycle(
         print(f"  [{reviewed}] {row['email']} <- {title_preview}")
 
         if relevance_filter:
+            scraped = scraped_post_text(row["post_url"] or "")
+            if post_has_too_many_emails(row["title"] or "", row["snippet"] or "", scraped):
+                reason = "not eligible: post has more than two email IDs"
+                skipped += 1
+                if dry_run:
+                    print(f"    dry-run: would skip (not eligible): {reason}")
+                else:
+                    conn.execute(
+                        "UPDATE email_queue SET status = 'skipped', error = ? WHERE id = ?",
+                        (reason, row["id"]),
+                    )
+                    conn.commit()
+                    print(f"    skipped (not eligible): {reason}")
+                continue
             is_relevant, reason = classify_it_relevance(
                 row["title"] or "",
                 full_job_post_text(row),

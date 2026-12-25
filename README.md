@@ -51,6 +51,7 @@ The Script 2 and 3 launchers run the script under `shared\watchdog.py`. If the s
 - **Script 2** skips HTML files already imported.
 - **Both** never send an address twice. The 10-per-run limit counts across restarts: a run that sent 4 before a restart sends at most 6 more.
 - **Not eligible:** Scripts 2 and 3 skip a post if "green card" or the word SAP appears anywhere in the job post, not only in the title. The check reads the title, the saved snippet, and the full scraped post when Script 3 has read it. It does not call DeepSeek. A post that requires US citizenship or GC-EAD is skipped the same way. Those roles are not applied to.
+- **Bulk email lists:** a post with more than two email IDs is not used. Comments and other posts shown under it are not counted. Those bulk lists are usually not serious applications.
 - **Internet down or dead slow:** Scripts 2 and 3 pause when the connection is down or slower than **128 kbps**. They keep the current email or LinkedIn post, and carry on with that same item when the speed recovers. A send that failed only because the internet was down or too slow is not marked failed. The speed check downloads 32 KB and reuses a good result for 3 minutes.
 
 Logs: `data\logs\Script_2_<date>.log` and `data\logs\Script_3_<date>.log`.

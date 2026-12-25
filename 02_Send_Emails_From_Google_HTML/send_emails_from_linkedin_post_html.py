@@ -23,6 +23,7 @@ from shared.common import (  # noqa: E402
     now_iso,
     parse_linkedin_post_html,
     pending_count,
+    post_has_too_many_emails,
     queue_email,
     send_limit_left,
     send_pending_cycle,
@@ -54,6 +55,12 @@ def import_new_html(conn) -> dict:
         no_email = [r for r in results if not r.emails]
         file_queued = 0
         for result in with_email:
+            if post_has_too_many_emails(result.title, result.snippet):
+                print(
+                    f"  skipped post with more than two email IDs: "
+                    f"{(result.title or result.url)[:70]}"
+                )
+                continue
             for email in result.emails:
                 if queue_email(
                     conn,

@@ -31,7 +31,8 @@ from shared.common import (  # noqa: E402
     archive_processed_linkedin_post_html_files,
     connect_db,
     daily_scrape_path,
-    extract_emails,
+    emails_in_post,
+    post_has_too_many_emails,
     internet_ok,
     list_linkedin_post_html_files,
     mark_scrape_day,
@@ -262,8 +263,12 @@ def scrape_posts_to_daily_file(
             with out_path.open("a", encoding="utf-8") as fh:
                 fh.write(block)
 
-            emails = extract_emails(body_text)
-            print(f"    emails found: {emails if emails else '(none)'}")
+            emails = emails_in_post(post.get("title") or "", "", body_text)
+            if post_has_too_many_emails(post.get("title") or "", "", body_text):
+                print(f"    emails found: {emails} - more than two, post ignored")
+                emails = []
+            else:
+                print(f"    emails found: {emails if emails else '(none)'}")
             row = {
                 "url": url,
                 "title": post.get("title") or "",
@@ -332,7 +337,9 @@ def requeue_from_daily_file_if_needed(conn, out_path: Path, cycle_date: str, *, 
                 body_start = idx + 1
                 break
         body = "\n".join(lines[body_start:])
-        for email in extract_emails(body):
+        if post_has_too_many_emails(title, "", body):
+            continue
+        for email in emails_in_post(title, "", body):
             if queue_email(
                 conn,
                 email=email,
