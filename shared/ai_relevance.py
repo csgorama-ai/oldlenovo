@@ -48,8 +48,13 @@ _INELIGIBLE_RE = re.compile(
 
 
 def ineligible_reason(title: str, snippet: str) -> str:
-    """Return a reason when the post requires US citizenship or a green card."""
+    """Local check, with no DeepSeek or other AI call.
+
+    The presence of "green card" is enough to reject.
+    """
     text = f"{title or ''}\n{snippet or ''}"
+    if re.search(r"green[\s-]*cards?", text, re.I):
+        return "not eligible: green card is mentioned"
     if _INELIGIBLE_RE.search(text):
         return "not eligible: requires US citizenship, a green card, or GC-EAD"
     return ""
@@ -63,13 +68,16 @@ def classify_it_relevance(
     *,
     log_fn: Optional[Callable[[str], None]] = print,
 ) -> tuple[bool, str]:
-    """Return (is_relevant, reason). Uses NVIDIA NIM first; DeepSeek on failure."""
+    """Return (is_relevant, reason). A green-card mention is rejected locally, with no AI call.
+
+    Otherwise uses NVIDIA NIM first; DeepSeek on failure.
+    """
     title = (title or "").strip()
     snippet = (snippet or "").strip()
     blocked = ineligible_reason(title, snippet)
     if blocked:
         if log_fn:
-            log_fn(f"    relevance: NO — {blocked}")
+            log_fn(f"    relevance: NO — {blocked} (no AI check)")
         return False, blocked
     if len(snippet) > 800:
         snippet = snippet[:797] + "..."
